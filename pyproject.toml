@@ -1,0 +1,40 @@
+[project]
+name = "merchant_mcp"
+version = "0.1.0"
+description = "UCP merchant MCP server: shopping tools over Streamable HTTP"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic[email]>=2.12.3",
+    "ucp-sdk==0.1.0",
+    "mcp>=1.24,<2",
+    "httpx>=0.28.1",
+    "python-dotenv>=1.2.2",
+    # Server-to-server token verification (s2s_auth.py). Already transitive
+    # deps of the mcp SDK, pinned explicitly so an unrelated upgrade cannot
+    # drop them.
+    "pyjwt>=2.13.0",
+    "cryptography>=50.0.0",
+    "uvicorn>=0.52.1",
+    "starlette>=1.4.1",
+]
+
+[project.scripts]
+merchant_mcp = "merchant_mcp.__main__:main"
+
+[dependency-groups]
+# Same ruff minor as the business agent: ruff 0.16 enables rules by default
+# (I001, UP035, RUF012, DTZ007) the current code does not satisfy. Upgrade
+# both packages together.
+dev = [
+    "pytest>=9.0.3",
+    "ruff>=0.14.1,<0.15",
+]
+
+[[tool.uv.index]]
+url = "https://pypi.org/simple"
+default = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
