@@ -1,35 +1,38 @@
-"""Gemini function calling with MCP execution in the merchant client."""
+"""Gemini Interactions function calling with MCP execution in the merchant client."""
+import json
 import os
 from google import genai
-from google.genai import types
 from common import catalog, credentials, execute, schemas
 
 creds = credentials()
-function_declarations = [
-    {"name": t["function"]["name"],
+tools = [
+    {"type": "function", "name": t["function"]["name"],
      "description": t["function"]["description"],
      "parameters": t["function"]["parameters"]}
     for t in schemas(catalog(creds))
 ]
-model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 client = genai.Client()
-config = types.GenerateContentConfig(
-    tools=[types.Tool(function_declarations=function_declarations)],
-    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+interaction = client.interactions.create(
+    model=model, input=input("Request: "), tools=tools
 )
-contents = [types.Content(role="user", parts=[types.Part.from_text(text=input("Request: "))])]
 for _ in range(8):
-    response = client.models.generate_content(model=model, contents=contents, config=config)
-    candidate = response.candidates[0].content
-    calls = [part.function_call for part in candidate.parts if part.function_call]
+    calls = [step for step in interaction.steps if step.type == "function_call"]
     if not calls:
-        print(response.text or "")
+        print(interaction.output_text or "")
         break
-    contents.append(candidate)
     results = []
     for call in calls:
-        output = execute(creds, call.name, call.args or {})
-        results.append(types.Part.from_function_response(
-            name=call.name, response={"result": output}, id=call.id
-        ))
-    contents.append(types.Content(role="user", parts=results))
+        output = execute(creds, call.name, call.arguments or {})
+        results.append({
+            "type": "function_result",
+            "name": call.name,
+            "call_id": call.id,
+            "result": [{"type": "text", "text": json.dumps({"result": output})}],
+        })
+    interaction = client.interactions.create(
+        model=model,
+        previous_interaction_id=interaction.id,
+        tools=tools,
+        input=results,
+    )

@@ -25,7 +25,7 @@ Eseguire il build dalla cartella `server/`:
 ```bash
 cd server
 docker build -t mcp-npg .
-docker run --rm -p 8082:8082 -e NPG_MCP_AUTH_TOKEN="$NPG_MCP_AUTH_TOKEN" mcp-npg
+docker run --rm -p 8082:8082 --env-file .env mcp-npg
 ```
 
 Il container non contiene credenziali Nexi; il client le invia per richiesta. Per un accesso remoto pubblicare il servizio dietro HTTPS e impostare un token MCP robusto.
