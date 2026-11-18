@@ -21,8 +21,8 @@ La UI è pensata per test interattivi. Per deployment merchant, incorporare [mcp
 ## CLI MCP
 
 ```bash
-uv run python mcp_client.py
-uv run python mcp_client.py npg_get_order '{"order_id":"ORD-1001"}' --environment test
+uv run npg-mcp-client
+uv run npg-mcp-client npg_get_order '{"order_id":"ORD-1001"}' --environment test
 ```
 
 Il client chiede i segreti con prompt nascosti; non passarli come argomenti CLI.

@@ -9,7 +9,7 @@ tools = [{"name": t["function"]["name"], "description": t["function"]["descripti
 client = anthropic.Anthropic()
 messages = [{"role": "user", "content": input("Request: ")}]
 for _ in range(8):
-    reply = client.messages.create(model=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5"), max_tokens=1600, tools=tools, messages=messages)
+    reply = client.messages.create(model=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5"), max_tokens=1600, tools=tools, messages=messages)
     messages.append({"role": "assistant", "content": reply.content})
     calls = [block for block in reply.content if block.type == "tool_use"]
     if not calls:

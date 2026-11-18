@@ -6,11 +6,47 @@ HTTP headers, and never added to model messages or MCP tool arguments.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+
+try:
+    from mcp.client.streamable_http import streamable_http_client
+    _NEW_STREAMABLE_HTTP_API = True
+except ImportError:  # Compatibility with MCP SDK releases before the rename.
+    from mcp.client.streamable_http import streamablehttp_client
+
+    _NEW_STREAMABLE_HTTP_API = False
+
+
+@asynccontextmanager
+async def _streamable_client(
+    url: str,
+    headers: dict[str, str],
+    httpx_client_factory=None,
+    terminate_on_close: bool = True,
+):
+    """Use the MCP SDK's current or legacy Streamable HTTP client signature."""
+    if _NEW_STREAMABLE_HTTP_API:
+        timeout = httpx.Timeout(30, read=300)
+        factory = httpx_client_factory or httpx.AsyncClient
+        async with factory(headers=headers, timeout=timeout) as http_client:
+            async with streamable_http_client(
+                url, http_client=http_client, terminate_on_close=terminate_on_close
+            ) as streams:
+                yield streams
+        return
+
+    kwargs = {"headers": headers}
+    if httpx_client_factory:
+        kwargs["httpx_client_factory"] = httpx_client_factory
+    async with streamablehttp_client(
+        url, terminate_on_close=terminate_on_close, **kwargs
+    ) as streams:
+        yield streams
 
 
 @dataclass
@@ -68,7 +104,7 @@ async def list_mcp_tools(credentials: ClientCredentials):
     headers = {}
     if credentials.mcp_auth_token:
         headers["Authorization"] = f"Bearer {credentials.mcp_auth_token}"
-    async with streamablehttp_client(credentials.mcp_url, headers=headers) as (
+    async with _streamable_client(credentials.mcp_url, headers) as (
         read,
         write,
         _,
@@ -84,9 +120,11 @@ async def call_mcp_tool(
     arguments: dict[str, Any],
 ) -> Any:
     """Call one tool with client-held credentials injected as HTTP headers."""
-    async with streamablehttp_client(
-        credentials.mcp_url, headers=credentials.headers()
-    ) as (read, write, _):
+    async with _streamable_client(credentials.mcp_url, credentials.headers()) as (
+        read,
+        write,
+        _,
+    ):
         async with ClientSession(read, write) as session:
             await session.initialize()
             return await session.call_tool(

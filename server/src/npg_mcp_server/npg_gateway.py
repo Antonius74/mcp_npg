@@ -391,6 +391,8 @@ def register_npg_gateway_tools(mcp: FastMCP) -> None:
             """Complete a direct S2S operation after its 3DS/cardholder step has finished."""
             if environment not in SVS_BASES or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", operation_id):
                 raise ValueError("invalid environment or operation_id")
+            if idempotency_key and not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", idempotency_key):
+                raise ValueError("idempotency_key must be at most 128 safe identifier characters")
             headers = {
                 "X-Api-Key": _api_key(environment),
                 "Correlation-Id": str(uuid.uuid4()),

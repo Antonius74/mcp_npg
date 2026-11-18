@@ -29,3 +29,12 @@ docker run --rm -p 8082:8082 --env-file .env mcp-npg
 ```
 
 Il container non contiene credenziali Nexi; il client le invia per richiesta. Per un accesso remoto pubblicare il servizio dietro HTTPS e impostare un token MCP robusto.
+
+## Test automatici S2S
+
+I test usano un client HTTP simulato e dati carta sintetici; non inviano richieste a Nexi e non eseguono pagamenti reali:
+
+```bash
+cd server
+uv run python -m unittest discover -s tests -v
+```

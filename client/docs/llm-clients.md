@@ -23,7 +23,7 @@ Avviare prima il server MCP (istruzioni in [server README](../../server/README.m
 ```bash
 export NPG_MCP_URL="https://mcp.merchant.example/mcp"
 export OPENAI_API_KEY="..."       # solo per l'esempio OpenAI
-export OPENAI_MODEL="gpt-4.1-mini"
+export OPENAI_MODEL="gpt-6.2-sol"
 uv run python examples/openai_responses.py
 ```
 
@@ -35,7 +35,7 @@ La chiamata usa il function calling documentato nelle [guide OpenAI](https://pla
 
 ```bash
 export OPENAI_API_KEY="..."
-export OPENAI_MODEL="gpt-4.1-mini"
+export OPENAI_MODEL="gpt-6.2-sol"
 uv run python examples/openai_responses.py
 ```
 
@@ -43,15 +43,15 @@ uv run python examples/openai_responses.py
 
 ## Gemini
 
-Il loop manuale segue la [guida ufficiale Gemini al function calling](https://ai.google.dev/gemini-api/docs/function-calling).
+Il loop manuale usa la Interactions API; il function calling è descritto nella [guida ufficiale Gemini al function calling](https://ai.google.dev/gemini-api/docs/function-calling).
 
 ```bash
 export GEMINI_API_KEY="..."
-export GEMINI_MODEL="gemini-2.5-flash"
+export GEMINI_MODEL="gemini-4-hydrogen"
 uv run --extra gemini python examples/gemini_interactions.py
 ```
 
-[`examples/gemini_interactions.py`](../examples/gemini_interactions.py) crea dichiarazioni di funzione Gemini dagli schemi MCP e gestisce le function response nel client. Il codice esegue gli strumenti dopo la conferma merchant.
+[`examples/gemini_interactions.py`](../examples/gemini_interactions.py) usa la Gemini Interactions API, deriva le dichiarazioni dagli schemi MCP e rimanda i function result al modello dal client. Il codice esegue gli strumenti dopo la conferma merchant.
 
 ## Anthropic
 
@@ -59,7 +59,7 @@ La conversione `tool_use` / `tool_result` segue la [documentazione Messages API 
 
 ```bash
 export ANTHROPIC_API_KEY="..."
-export ANTHROPIC_MODEL="claude-sonnet-4-5"
+export ANTHROPIC_MODEL="claude-sonnet-5"
 uv run --extra anthropic python examples/anthropic_messages.py
 ```
 
@@ -76,6 +76,117 @@ uv run python examples/ollama_mcp.py
 ```
 
 [`examples/ollama_mcp.py`](../examples/ollama_mcp.py) interroga il runtime Ollama raggiungibile dal client merchant. Per un modello su un'altra macchina, impostare `OLLAMA_URL` all'indirizzo di quell'istanza. I segreti gateway non vengono mai inviati a Ollama.
+
+## Snippet Python per i client LLM
+
+Questi estratti mostrano il ciclo essenziale. Usano `examples/common.py` per leggere le credenziali dal terminale, scoprire gli strumenti MCP e approvare le mutazioni. Il codice completo ed eseguibile, con import, limiti di iterazione e gestione dei risultati, è in [`examples/`](../examples/).
+
+In comune ai quattro esempi:
+
+```python
+import json
+import os
+from examples.common import catalog, credentials, execute, schemas
+
+merchant = credentials()             # prompt nascosti; chiave gateway resta nel client
+mcp_tools = schemas(catalog(merchant))
+request = input("Richiesta: ")
+```
+
+### OpenAI Responses
+
+```python
+from openai import OpenAI
+
+functions = [
+    {"type": "function", "name": t["function"]["name"],
+     "description": t["function"]["description"],
+     "parameters": t["function"]["parameters"], "strict": False}
+    for t in mcp_tools
+]
+client = OpenAI()
+response = client.responses.create(model="gpt-6.2-sol", input=request, tools=functions)
+for _ in range(8):
+    calls = [step for step in response.output if step.type == "function_call"]
+    if not calls:
+        print(response.output_text)
+        break
+    next_input = list(response.output)
+    for call in calls:
+        result = execute(merchant, call.name, json.loads(call.arguments))
+        next_input.append({"type": "function_call_output", "call_id": call.call_id, "output": result})
+    response = client.responses.create(model="gpt-6.2-sol", input=next_input, tools=functions)
+```
+
+### Gemini Interactions
+
+```python
+import json
+from google import genai
+
+tools = [{"type": "function", "name": t["function"]["name"],
+          "description": t["function"]["description"], "parameters": t["function"]["parameters"]}
+         for t in mcp_tools]
+client = genai.Client()
+model = "gemini-4-hydrogen"
+interaction = client.interactions.create(model=model, input=request, tools=tools)
+for _ in range(8):
+    calls = [step for step in interaction.steps if step.type == "function_call"]
+    if not calls:
+        print(interaction.output_text)
+        break
+    results = []
+    for call in calls:
+        result = execute(merchant, call.name, call.arguments or {})
+        results.append({"type": "function_result", "name": call.name, "call_id": call.id,
+                        "result": [{"type": "text", "text": json.dumps({"result": result})}]})
+    interaction = client.interactions.create(model=model, previous_interaction_id=interaction.id,
+                                             tools=tools, input=results)
+```
+
+### Anthropic Messages
+
+```python
+import os
+import anthropic
+
+tools = [{"name": t["function"]["name"], "description": t["function"]["description"],
+          "input_schema": t["function"]["parameters"]} for t in mcp_tools]
+client = anthropic.Anthropic()
+messages = [{"role": "user", "content": request}]
+for _ in range(8):
+    reply = client.messages.create(model=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5"),
+                                   max_tokens=1600, tools=tools, messages=messages)
+    messages.append({"role": "assistant", "content": reply.content})
+    calls = [block for block in reply.content if block.type == "tool_use"]
+    if not calls:
+        print("\n".join(block.text for block in reply.content if block.type == "text"))
+        break
+    results = [{"type": "tool_result", "tool_use_id": call.id,
+                "content": execute(merchant, call.name, call.input)} for call in calls]
+    messages.append({"role": "user", "content": results})
+```
+
+### Ollama
+
+```python
+import ollama
+
+client = ollama.Client(host=os.getenv("OLLAMA_URL", "http://localhost:11434"))
+messages = [{"role": "user", "content": request}]
+for _ in range(8):
+    reply = client.chat(model=os.getenv("OLLAMA_MODEL", "qwen3"), messages=messages, tools=mcp_tools)
+    messages.append(reply.message.model_dump(exclude_none=True))
+    calls = reply.message.tool_calls or []
+    if not calls:
+        print(reply.message.content)
+        break
+    for call in calls:
+        result = execute(merchant, call.function.name, dict(call.function.arguments or {}))
+        messages.append({"role": "tool", "tool_name": call.function.name, "content": result})
+```
+
+In ogni caso è il codice merchant a chiamare MCP dopo la conferma. La chiave Nexi non compare nelle dichiarazioni di funzione, negli argomenti o nei messaggi inviati ai provider.
 
 ## Trasporto MCP personalizzato
 

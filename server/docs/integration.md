@@ -34,10 +34,18 @@ Tutti gli strumenti REST accettano `environment` con valore `test` o `production
 | `npg_legacy_simple_payment` | Prepara il form browser legacy firmato; non avvia il pagamento finché il browser non lo invia. |
 | `npg_legacy_backoffice` | Esegue capture, storno/rimborso, lettura ordine e report legacy. |
 | `npg_legacy_notification_mac` | Calcola il MAC atteso per le notifiche legacy. |
-| `npg_s2s_init`, `npg_s2s_pay` | Strumenti PCI con PAN/CVV; esclusi dall'uso LLM e disabilitati per default. |
+| `npg_s2s_init`, `npg_s2s_pay` | Flusso S2S v2: inizializzazione con carta, autenticazione 3DS sul browser del titolare, completamento dopo il ritorno. Disabilitato per default. |
 | `npg_legacy_contract_payment` | Addebito contratto memorizzato; escluso dall'uso LLM e disabilitato per default. |
 
 Gli strumenti con effetto economico richiedono approvazione esplicita nel client prima di chiamare il server. La UI inclusa blocca sempre gli strumenti PAN/CVV e addebito contratto. Non inviare dati carta in prompt, argomenti o endpoint generici: usare raccolta hosted Nexi.
+
+
+### Server-to-Server e PCI
+
+`npg_s2s_init` e `npg_s2s_pay` implementano le API Nexi `/v2/svs/order/init` e `/v2/svs/operation/{operationId}/pay`. Il primo passo invia i dati carta al gateway e può restituire i parametri per completare 3DS; il merchant deve redirigere il browser del titolare all’issuer e chiamare `npg_s2s_pay` solo dopo il ritorno previsto dal flusso. Riferimenti: [API init](https://developer.nexi.it/en/api/post-v2-svs-order-init), [API pay](https://developer.nexi.it/en/api/post-v2-svs-operation-operationId-pay), [guida S2S](https://developer.nexigroup.com/xpayglobal/en-EU/docs/server-to-server/).
+
+Questi tool sono omessi dal catalogo per default. Se `NPG_ENABLE_PCI_TOOLS=true`, diventano disponibili a ogni client MCP autenticato: non abilitare questa opzione su un endpoint raggiungibile da LLM o client non PCI. Nexi richiede PCI DSS SAQ D per l’uso in produzione; il sandbox Nexi consente prove tecniche senza certificazione. I test automatizzati del repository usano esclusivamente trasporto gateway simulato e dati sintetici; non dimostrano l’esito di una transazione Nexi reale.
+
 
 ### Esempi argomenti MCP
 

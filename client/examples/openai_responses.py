@@ -14,7 +14,7 @@ tools = [
 client = OpenAI()
 prompt = input("Request: ")
 response = client.responses.create(
-    model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"), input=prompt, tools=tools
+    model=os.getenv("OPENAI_MODEL", "gpt-6.2-sol"), input=prompt, tools=tools
 )
 for _ in range(8):
     calls = [item for item in response.output if item.type == "function_call"]
@@ -29,5 +29,5 @@ for _ in range(8):
             "type": "function_call_output", "call_id": call.call_id, "output": output
         })
     response = client.responses.create(
-        model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"), input=next_input, tools=tools
+        model=os.getenv("OPENAI_MODEL", "gpt-6.2-sol"), input=next_input, tools=tools
     )
