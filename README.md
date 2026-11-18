@@ -10,15 +10,14 @@ Guida merchant per integrare i servizi Nexi NPG/XPay tramite Model Context Proto
 mcp_npg/
 ├── server/                 # servizio MCP e adapter Nexi
 ├── client/                 # runtime MCP, CLI, UI Ollama ed esempi Python LLM
-├── docs/                   # architettura, sicurezza, deployment e troubleshooting
-└── README.md               # guida d'integrazione e indice
+└── README.md               # guida completa d'integrazione e indice
 ```
 
 - [Server MCP](server/README.md): installazione, configurazione, container e test.
 - [Client merchant](client/README.md): CLI, console di test Ollama e integrazioni personalizzate.
-- [Esempi Python per i client LLM](client/python-examples.md): OpenAI, Gemini, Anthropic e Ollama.
-- [Riferimento strumenti e integrazione Nexi](server/docs/integration.md): catalogo MCP, parametri ed esempi.
-- [Architettura](docs/architecture.md) · [Sicurezza e credenziali](docs/security.md) · [Deployment](docs/deployment.md) · [Troubleshooting](docs/troubleshooting.md).
+- [Esempi Python per i client LLM](#esempi-python-per-provider-llm): OpenAI, Gemini, Anthropic e Ollama.
+- [Riferimento strumenti e integrazione Nexi](#riferimento-dettagliato-strumenti-e-integrazione-merchant): catalogo MCP, parametri ed esempi.
+- [Architettura](#architettura) · [Sicurezza e credenziali](#sicurezza-e-credenziali) · [Deployment](#deployment) · [Troubleshooting](#troubleshooting).
 
 ## Servizi disponibili
 
@@ -38,7 +37,7 @@ Il server pubblica strumenti MCP per API REST v1 NPG/XPay, pagamenti ospitati, P
 | `npg_s2s_init`, `npg_s2s_pay` | SVS Server-to-Server v2 | Inizializza e completa un flusso S2S; opt-in PCI |
 | `npg_legacy_contract_payment` | Addebito contratto legacy | Addebita una carta memorizzata; opt-in |
 
-Gli ultimi tre strumenti sono esclusi per default. Vedi [riferimento strumenti](server/docs/integration.md) per i dettagli e [sicurezza](docs/security.md) per i limiti di esposizione.
+Gli ultimi tre strumenti sono esclusi per default. Vedi [riferimento strumenti](#riferimento-dettagliato-strumenti-e-integrazione-merchant) per i dettagli e [sicurezza](#sicurezza-e-credenziali) per i limiti di esposizione.
 
 ## Requisiti
 
@@ -68,10 +67,10 @@ In un secondo terminale sulla macchina dove Ollama è raggiungibile:
 ```bash
 cd client
 uv sync
-uv run streamlit run app.py
+uv run streamlit run app.py --server.address 127.0.0.1 --server.port 8081
 ```
 
-Apri l'indirizzo mostrato da Streamlit. Inserisci endpoint MCP, token MCP, chiave Nexi e ambiente nei campi client; la UI rileva i modelli Ollama dall'istanza configurata. Le operazioni che modificano lo stato richiedono approvazione nella UI. I tool PCI e gli addebiti su contratto non vengono esposti dalla console LLM.
+Apri [http://127.0.0.1:8081](http://127.0.0.1:8081). Inserisci endpoint MCP, token MCP, chiave Nexi e ambiente nei campi client; la UI rileva i modelli Ollama dall'istanza configurata. Le operazioni che modificano lo stato richiedono approvazione nella UI. I tool PCI e gli addebiti su contratto non vengono esposti dalla console LLM.
 
 ## Collega un client MCP
 
@@ -90,7 +89,7 @@ Per una chiamata automatizzata, usa [mcp_runtime.py](client/mcp_runtime.py) e ca
 
 Il codice merchant legge il catalogo MCP, espone al modello gli schemi delle funzioni e invoca il tool dopo l'approvazione applicativa. La chiave Nexi resta nel client e viene trasmessa al server nell'header `X-NPG-API-Key`; non entra nei prompt o negli argomenti visibili al modello.
 
-Gli esempi Python completi e gli snippet sono disponibili in [Python client examples](client/python-examples.md):
+Gli esempi Python completi e gli snippet sono disponibili in [Python client examples](#esempi-python-per-provider-llm):
 
 - OpenAI Responses API
 - Gemini Interactions API
@@ -102,6 +101,7 @@ Gli esempi Python completi e gli snippet sono disponibili in [Python client exam
 I test server sono eseguibili da `server/`:
 
 ```bash
+cd server
 uv run python -m unittest discover -s tests -v
 ```
 
@@ -119,14 +119,14 @@ I test S2S usano transport HTTP simulato e dati sintetici. Verificano costruzion
 | `NPG_MCP_URL` | Client | Endpoint MCP usato dalla CLI e dagli esempi |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | Client | Istanza e modello Ollama per UI/esempio |
 
-Le chiavi Nexi non sono variabili di configurazione server. Sono inserite nel client e passate per richiesta. Vedi [configurazione dettagliata e sicurezza](docs/security.md).
+Le chiavi Nexi non sono variabili di configurazione server. Sono inserite nel client e passate per richiesta. Vedi [configurazione dettagliata e sicurezza](#sicurezza-e-credenziali).
 
 ## Guide operative
 
-- [Deployment server e reverse proxy HTTPS](docs/deployment.md)
-- [Sicurezza, flusso credenziali e requisiti PCI](docs/security.md)
-- [Problemi comuni e diagnosi](docs/troubleshooting.md)
-- [Integrazione e tool Nexi](server/docs/integration.md)
+- [Deployment server e reverse proxy HTTPS](#deployment)
+- [Sicurezza, flusso credenziali e requisiti PCI](#sicurezza-e-credenziali)
+- [Problemi comuni e diagnosi](#troubleshooting)
+- [Integrazione e tool Nexi](#riferimento-dettagliato-strumenti-e-integrazione-merchant)
 
 ## Riferimenti Nexi
 
@@ -135,3 +135,428 @@ Le chiavi Nexi non sono variabili di configurazione server. Sono inserite nel cl
 - [Creazione ordine Pay-by-Link](https://developer.nexi.it/en/api/post-orders-paybylink)
 - [Creazione ordine Build](https://developer.nexi.it/en/api/post-orders-build)
 - [Nexi S2S init](https://developer.nexi.it/en/api/post-v2-svs-order-init) e [pay](https://developer.nexi.it/en/api/post-v2-svs-operation-operationId-pay)
+
+
+## Console client E2E con Ollama
+
+La console Streamlit riproduce il flusso merchant end-to-end: scelta ambiente Collaudo/Produzione e modalità REST o Legacy, inserimento credenziali, scelta del modello presente nell'istanza Ollama indicata, invio di una richiesta in linguaggio naturale, chiamate al server MCP e visualizzazione delle risposte. Le credenziali restano nel client. Ogni operazione mutativa mostra nome, argomenti e ambiente e richiede approvazione esplicita. Gli strumenti con PAN/CVV e gli addebiti su carta memorizzata non sono esposti al modello.
+
+Avvia il server MCP separatamente, poi esegui la console sulla macchina che raggiunge Ollama:
+
+```bash
+cd client
+uv sync
+uv run streamlit run app.py --server.address 127.0.0.1 --server.port 8081
+```
+
+Apri [http://127.0.0.1:8081](http://127.0.0.1:8081). Inserisci URL MCP e token bearer, seleziona la modalità credenziali, poi scegli un modello dall'istanza Ollama. Per un client in Docker usa `host.docker.internal` se Ollama gira sull'host.
+
+## Esempi Python per provider LLM
+
+Gli esempi in `client/examples/` usano il function calling del provider ma mantengono il ruolo MCP nel client merchant:
+
+1. il client legge `tools/list` dal server;
+2. invia al modello solo schema e descrizione degli strumenti;
+3. il modello restituisce nome e argomenti della funzione;
+4. il client mostra una conferma per ogni operazione che può modificare pagamenti;
+5. dopo l'approvazione il client chiama il server MCP, aggiungendo le credenziali in header;
+6. il risultato torna al modello come risultato dello strumento.
+
+La chiave gateway e le credenziali legacy non appaiono nei messaggi al provider. Il client usa prompt nascosti (`getpass`) e non accetta segreti negli argomenti CLI. Per la UI locale Ollama vedere [README client](client/README.md).
+
+### Installazione
+
+```bash
+cd client
+uv sync --extra all
+```
+
+Avviare prima il server MCP (istruzioni in [server README](server/README.md)); poi impostare il solo URL MCP e le chiavi API del provider LLM richiesto:
+
+```bash
+export NPG_MCP_URL="https://mcp.merchant.example/mcp"
+export OPENAI_API_KEY="..."       # solo per l'esempio OpenAI
+export OPENAI_MODEL="gpt-6.2-sol"
+uv run python examples/openai_responses.py
+```
+
+Gli esempi chiedono interattivamente token MCP e credenziali gateway. Il token MCP autentica verso il server; la chiave gateway viene inviata al server esclusivamente come `X-NPG-API-Key` per le chiamate MCP.
+
+### OpenAI
+
+La chiamata usa il function calling documentato nelle [guide OpenAI](https://platform.openai.com/docs/guides/function-calling).
+
+```bash
+export OPENAI_API_KEY="..."
+export OPENAI_MODEL="gpt-6.2-sol"
+uv run python examples/openai_responses.py
+```
+
+[`client/examples/openai_responses.py`](client/examples/openai_responses.py) usa Responses API function calling. I tool REST che mutano stato richiedono digitare `APPROVE TEST` (o `APPROVE PRODUCTION`) nel terminale client.
+
+### Gemini
+
+Il loop manuale usa la Interactions API; il function calling è descritto nella [guida ufficiale Gemini al function calling](https://ai.google.dev/gemini-api/docs/function-calling).
+
+```bash
+export GEMINI_API_KEY="..."
+export GEMINI_MODEL="gemini-4-hydrogen"
+uv run --extra gemini python examples/gemini_interactions.py
+```
+
+[`client/examples/gemini_interactions.py`](client/examples/gemini_interactions.py) usa la Gemini Interactions API, deriva le dichiarazioni dagli schemi MCP e rimanda i function result al modello dal client. Il codice esegue gli strumenti dopo la conferma merchant.
+
+### Anthropic
+
+La conversione `tool_use` / `tool_result` segue la [documentazione Messages API Anthropic](https://docs.anthropic.com/en/docs/build-with-claude/tool-use).
+
+```bash
+export ANTHROPIC_API_KEY="..."
+export ANTHROPIC_MODEL="claude-sonnet-5"
+uv run --extra anthropic python examples/anthropic_messages.py
+```
+
+[`client/examples/anthropic_messages.py`](client/examples/anthropic_messages.py) converte gli schemi in `input_schema`, elabora i blocchi `tool_use` e restituisce `tool_result` dopo l'approvazione.
+
+### Ollama locale
+
+La gestione di function/tool call segue la [guida ufficiale Ollama](https://docs.ollama.com/capabilities/tool-calling).
+
+```bash
+export OLLAMA_URL="http://localhost:11434"
+export OLLAMA_MODEL="qwen3"
+uv run python examples/ollama_mcp.py
+```
+
+[`client/examples/ollama_mcp.py`](client/examples/ollama_mcp.py) interroga il runtime Ollama raggiungibile dal client merchant. Per un modello su un'altra macchina, impostare `OLLAMA_URL` all'indirizzo di quell'istanza. I segreti gateway non vengono mai inviati a Ollama.
+
+### Snippet Python per i client LLM
+
+Questi estratti mostrano il ciclo essenziale. Usano `client/examples/common.py` per leggere le credenziali dal terminale, scoprire gli strumenti MCP e approvare le mutazioni. Il codice completo ed eseguibile, con import, limiti di iterazione e gestione dei risultati, è in [`client/examples/`](client/examples/).
+
+In comune ai quattro esempi:
+
+```python
+import json
+import os
+from examples.common import catalog, credentials, execute, schemas
+
+merchant = credentials()             # prompt nascosti; chiave gateway resta nel client
+mcp_tools = schemas(catalog(merchant))
+request = input("Richiesta: ")
+```
+
+#### OpenAI Responses
+
+```python
+from openai import OpenAI
+
+functions = [
+    {"type": "function", "name": t["function"]["name"],
+     "description": t["function"]["description"],
+     "parameters": t["function"]["parameters"], "strict": False}
+    for t in mcp_tools
+]
+client = OpenAI()
+response = client.responses.create(model="gpt-6.2-sol", input=request, tools=functions)
+for _ in range(8):
+    calls = [step for step in response.output if step.type == "function_call"]
+    if not calls:
+        print(response.output_text)
+        break
+    next_input = list(response.output)
+    for call in calls:
+        result = execute(merchant, call.name, json.loads(call.arguments))
+        next_input.append({"type": "function_call_output", "call_id": call.call_id, "output": result})
+    response = client.responses.create(model="gpt-6.2-sol", input=next_input, tools=functions)
+```
+
+#### Gemini Interactions
+
+```python
+import json
+from google import genai
+
+tools = [{"type": "function", "name": t["function"]["name"],
+          "description": t["function"]["description"], "parameters": t["function"]["parameters"]}
+         for t in mcp_tools]
+client = genai.Client()
+model = "gemini-4-hydrogen"
+interaction = client.interactions.create(model=model, input=request, tools=tools)
+for _ in range(8):
+    calls = [step for step in interaction.steps if step.type == "function_call"]
+    if not calls:
+        print(interaction.output_text)
+        break
+    results = []
+    for call in calls:
+        result = execute(merchant, call.name, call.arguments or {})
+        results.append({"type": "function_result", "name": call.name, "call_id": call.id,
+                        "result": [{"type": "text", "text": json.dumps({"result": result})}]})
+    interaction = client.interactions.create(model=model, previous_interaction_id=interaction.id,
+                                             tools=tools, input=results)
+```
+
+#### Anthropic Messages
+
+```python
+import os
+import anthropic
+
+tools = [{"name": t["function"]["name"], "description": t["function"]["description"],
+          "input_schema": t["function"]["parameters"]} for t in mcp_tools]
+client = anthropic.Anthropic()
+messages = [{"role": "user", "content": request}]
+for _ in range(8):
+    reply = client.messages.create(model=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5"),
+                                   max_tokens=1600, tools=tools, messages=messages)
+    messages.append({"role": "assistant", "content": reply.content})
+    calls = [block for block in reply.content if block.type == "tool_use"]
+    if not calls:
+        print("\n".join(block.text for block in reply.content if block.type == "text"))
+        break
+    results = [{"type": "tool_result", "tool_use_id": call.id,
+                "content": execute(merchant, call.name, call.input)} for call in calls]
+    messages.append({"role": "user", "content": results})
+```
+
+#### Ollama
+
+```python
+import ollama
+
+client = ollama.Client(host=os.getenv("OLLAMA_URL", "http://localhost:11434"))
+messages = [{"role": "user", "content": request}]
+for _ in range(8):
+    reply = client.chat(model=os.getenv("OLLAMA_MODEL", "qwen3"), messages=messages, tools=mcp_tools)
+    messages.append(reply.message.model_dump(exclude_none=True))
+    calls = reply.message.tool_calls or []
+    if not calls:
+        print(reply.message.content)
+        break
+    for call in calls:
+        result = execute(merchant, call.function.name, dict(call.function.arguments or {}))
+        messages.append({"role": "tool", "tool_name": call.function.name, "content": result})
+```
+
+In ogni caso è il codice merchant a chiamare MCP dopo la conferma. La chiave Nexi non compare nelle dichiarazioni di funzione, negli argomenti o nei messaggi inviati ai provider.
+
+### Trasporto MCP personalizzato
+
+Usare [`client/mcp_runtime.py`](client/mcp_runtime.py) per mantenere la stessa separazione in una propria app:
+
+```python
+from mcp_runtime import ClientCredentials, call_mcp_tool
+
+credentials = ClientCredentials(
+    mcp_url="https://mcp.merchant.example/mcp",
+    mcp_auth_token=token_mcp,
+    gateway_api_key=chiave_nexi_inserita_nel_client,
+    environment="test",
+)
+result = await call_mcp_tool(credentials, "npg_get_order", {"order_id": "ORDER1001"})
+```
+
+Non inserire `gateway_api_key` nei parametri della funzione o nei messaggi LLM. Fornire sempre conferma esplicita per ordini, capture, rimborsi, annulli, addebiti e chiamate REST mutative. Gli strumenti PCI S2S e i pagamenti su contratto memorizzato sono esclusi dai cataloghi dei client di esempio.
+## Riferimento dettagliato strumenti e integrazione merchant
+
+Il server espone strumenti MCP per i servizi Nexi NPG/XPay. Il merchant client connette il modello al catalogo e invia le chiamate al server. Il provider LLM non riceve credenziali gateway.
+
+```text
+LLM provider ← schema/argomenti → app merchant/client ── MCP ──► server ── X-Api-Key ──► Nexi
+                                           │                         ▲
+                                           └── X-NPG-API-Key ────────┘
+```
+
+### Configurazione e autenticazione
+
+- Il server richiede `NPG_MCP_AUTH_TOKEN` e verifica `Authorization: Bearer <token>`.
+- La chiave Nexi va inserita nel client o nella UI merchant; il client invia `X-NPG-API-Key` solo sulle chiamate MCP che eseguono strumenti.
+- I campi legacy terminale, alias e MAC key sono inseriti nel client e trasmessi come `X-NPG-Terminal`, `X-NPG-Alias`, `X-NPG-Legacy-MAC-Key`.
+- Nessuna di queste credenziali gateway deve essere configurata nell'ambiente o nel repository del server. Il server le usa in memoria per la richiesta corrente e le inoltra a Nexi.
+- Per un deployment remoto usare HTTPS e proteggere l'accesso al client. Il token MCP è un segreto distinto dalla credenziale Nexi.
+- Il modello vede solo nomi, descrizioni, schemi e argomenti degli strumenti. Le approvazioni sono responsabilità dell'app client.
+
+### Strumenti
+
+Tutti gli strumenti REST accettano `environment` con valore `test` o `production`. Gli importi REST sono unità minori: `1000` equivale a EUR 10,00. Le API disponibili dipendono dal contratto Nexi del merchant.
+
+| Strumento | Funzione |
+|---|---|
+| `npg_get_order` | Legge lo stato di un ordine per ID merchant. |
+| `npg_get_operation` | Legge un'operazione di pagamento. |
+| `npg_list_payment_methods` | Elenca i metodi di pagamento disponibili. |
+| `npg_get_paybylink` | Legge una richiesta Pay-by-Link. |
+| `npg_rest_call` | Chiama endpoint REST Nexi documentati (GET/POST/PATCH/DELETE); origine fissa e dati carta rifiutati. Usare per operazioni abilitate quali capture, refund, cancel, contratti e servizi merchant. |
+| `npg_create_hpp_order` | Crea ordine Hosted Payment Page; il titolare inserisce la carta sulla pagina Nexi. |
+| `npg_create_paybylink` | Crea una richiesta Pay-by-Link. |
+| `npg_create_build_order` | Avvia Nexi Build con inserimento carta in iframe Nexi. |
+| `npg_legacy_simple_payment` | Prepara il form browser legacy firmato; non avvia il pagamento finché il browser non lo invia. |
+| `npg_legacy_backoffice` | Esegue capture, storno/rimborso, lettura ordine e report legacy. |
+| `npg_legacy_notification_mac` | Calcola il MAC atteso per le notifiche legacy. |
+| `npg_s2s_init`, `npg_s2s_pay` | Flusso S2S v2: inizializzazione con carta, autenticazione 3DS sul browser del titolare, completamento dopo il ritorno. Disabilitato per default. |
+| `npg_legacy_contract_payment` | Addebito contratto memorizzato; escluso dall'uso LLM e disabilitato per default. |
+
+Gli strumenti con effetto economico richiedono approvazione esplicita nel client prima di chiamare il server. La UI inclusa blocca sempre gli strumenti PAN/CVV e addebito contratto. Non inviare dati carta in prompt, argomenti o endpoint generici: usare raccolta hosted Nexi.
+
+
+#### Server-to-Server e PCI
+
+`npg_s2s_init` e `npg_s2s_pay` implementano le API Nexi `/v2/svs/order/init` e `/v2/svs/operation/{operationId}/pay`. Il primo passo invia i dati carta al gateway e può restituire i parametri per completare 3DS; il merchant deve redirigere il browser del titolare all’issuer e chiamare `npg_s2s_pay` solo dopo il ritorno previsto dal flusso. Riferimenti: [API init](https://developer.nexi.it/en/api/post-v2-svs-order-init), [API pay](https://developer.nexi.it/en/api/post-v2-svs-operation-operationId-pay), [guida S2S](https://developer.nexigroup.com/xpayglobal/en-EU/docs/server-to-server/).
+
+Questi tool sono omessi dal catalogo per default. Se `NPG_ENABLE_PCI_TOOLS=true`, diventano disponibili a ogni client MCP autenticato: non abilitare questa opzione su un endpoint raggiungibile da LLM o client non PCI. Nexi richiede PCI DSS SAQ D per l’uso in produzione; il sandbox Nexi consente prove tecniche senza certificazione. I test automatizzati del repository usano esclusivamente trasporto gateway simulato e dati sintetici; non dimostrano l’esito di una transazione Nexi reale.
+
+
+#### Esempi argomenti MCP
+
+Leggere un ordine:
+
+```json
+{"environment":"test","order_id":"ORDER1001"}
+```
+
+Leggere metodi di pagamento:
+
+```json
+{"environment":"test","currency":"EUR"}
+```
+
+Creare una HPP:
+
+```json
+{
+  "environment":"test",
+  "order_id":"ORDER1002",
+  "amount":"1000",
+  "currency":"EUR",
+  "description":"Ordine di prova",
+  "notification_url":"https://merchant.example/npg/notify",
+  "return_url":"https://merchant.example/npg/return",
+  "cancel_url":"https://merchant.example/npg/cancel"
+}
+```
+
+REST read:
+
+```json
+{"environment":"test","method":"GET","path":"/orders/ORDER1001"}
+```
+
+Per esempi completi nei quattro provider e codice client eseguibile, vedere [esempi Python per i provider](#esempi-python-per-provider-llm).
+## Architettura
+
+`mcp_npg` separa il processo che parla con Nexi dal client merchant che parla con il modello LLM. Questa separazione consente al merchant di mantenere API key, token MCP e approvazioni fuori dai prompt.
+
+```text
+Provider LLM ⇄ app client merchant ⇄ MCP Streamable HTTP ⇄ server MCP ⇄ API Nexi
+                 │                           │
+                 ├─ UI / CLI / app Python     ├─ bearer token MCP
+                 ├─ approvazione azioni       └─ credenziali gateway per richiesta
+                 └─ chiave gateway in header
+```
+
+### Componenti
+
+- [`server/`](server/README.md) ospita il server MCP, l'autenticazione bearer e gli adapter REST, S2S e legacy. Non legge file di credenziali Nexi e non ha una API key gateway configurata nell'ambiente.
+- [`client/`](client/README.md) contiene il runtime MCP, il comando CLI, la UI Streamlit/Ollama e gli esempi provider. Il client riceve le credenziali dal merchant e le inietta nelle richieste MCP.
+- [Esempi Python LLM](#esempi-python-per-provider-llm) mostrano il loop function calling: catalogo, invio al modello, approvazione nel client, chiamata MCP e restituzione del risultato.
+
+### Autenticazione e passaggio credenziali
+
+Il client invia `Authorization: Bearer <NPG_MCP_AUTH_TOKEN>` per autenticarsi al server e invia la chiave Nexi in `X-NPG-API-Key`. I valori sono distinti. Le credenziali legacy, quando servono, viaggiano in header separati. Il middleware server li rende disponibili all'operazione corrente e li ripulisce alla fine della richiesta.
+
+Al modello vengono passati gli schemi degli strumenti e i dati business necessari. L'app client non aggiunge i segreti gateway agli argomenti funzione inviati dal modello; prima della chiamata MCP associa il contesto credenziali al client autenticato.
+
+### Trasporto
+
+Il server espone Streamable HTTP su `/mcp`, per default `127.0.0.1:8082`. Un deployment remoto deve pubblicare un endpoint HTTPS con autenticazione, autorizzazione e limitazione di traffico adeguate. La console Streamlit è un client di test, non un proxy pubblico multi-tenant.
+## Sicurezza e credenziali
+
+### Segreti gateway
+
+La chiave Nexi si inserisce nell'app merchant, nella CLI o nella UI di test. Il client la invia al server MCP nell'header `X-NPG-API-Key` quando esegue lo strumento. Non configurarla nel file `.env` del server, nei prompt, negli schemi o negli argomenti funzione. Le credenziali legacy usano gli header `X-NPG-Terminal`, `X-NPG-Alias` e `X-NPG-Legacy-MAC-Key`.
+
+`NPG_MCP_AUTH_TOKEN` protegge l'accesso al servizio MCP; non è una credenziale Nexi. Genera un token casuale e ruotalo se esposto. Le credenziali Nexi e il token MCP devono essere custoditi in un secret manager o in un gestore credenziali client adatto al deployment.
+
+### Modelli e approvazioni
+
+- Non inviare PAN, CVV o credenziali gateway ai provider LLM. Usa HPP, Pay-by-Link o Build per raccogliere i dati carta presso Nexi.
+- L'app merchant deve verificare e autorizzare le richieste prima di invocare strumenti con effetti economici. La console inclusa richiede approvazione esplicita per ogni chiamata mutativa.
+- `npg_rest_call` è limitato agli host Nexi configurati e rifiuta campi dati carta nel JSON; seleziona solo metodi e percorsi necessari al merchant.
+- La chiave viene trasmessa solo su connessioni TLS in ambienti remoti. Non salvare segreti nei log, nelle query string, nella cronologia shell o negli screenshot.
+
+### Strumenti PCI e legacy
+
+`NPG_ENABLE_PCI_TOOLS=true` aggiunge `npg_s2s_init` e `npg_s2s_pay` al catalogo MCP. Il server inoltra i dati carta ricevuti da quel client al gateway. Questo flag deve restare disattivato su endpoint LLM-facing e per client non inclusi nello scope PCI. Nexi richiede PCI DSS SAQ D per l'uso S2S in produzione; l'esposizione e l'ambiente devono essere approvati dal responsabile PCI del merchant.
+
+`NPG_ENABLE_LEGACY_CONTRACT_CHARGES=true` espone l'addebito di un contratto memorizzato. Abilitalo solo per applicazioni merchant controllate che abbiano già verificato consenso, titolarità e autorizzazione alla transazione. La UI LLM inclusa non propone questi strumenti.
+
+Entrambi i flag sono opt-in e impostati a `false` in [env.example](server/env.example). Gli endpoint MCP e la UI di test non sostituiscono il perimetro PCI, il controllo accessi o i processi di approvazione del merchant.
+## Deployment
+
+### Processo Python
+
+Installa il pacchetto server e configura il token bearer:
+
+```bash
+cd server
+cp env.example .env
+# Imposta NPG_MCP_AUTH_TOKEN con un valore casuale robusto
+uv sync
+uv run npg-mcp-server
+```
+
+Default: bind su `127.0.0.1:8082`, endpoint MCP `/mcp`. Per eseguire dietro un reverse proxy, imposta `NPG_MCP_HOST=0.0.0.0` nella rete privata del container e pubblica solo tramite gateway HTTPS autenticato.
+
+### Docker
+
+```bash
+cd server
+docker build -t mcp-npg .
+docker run --rm --name mcp-npg --env-file .env -p 127.0.0.1:8082:8082 mcp-npg
+```
+
+Il container non richiede credenziali Nexi. Non montare API key gateway nell'immagine o nell'ambiente del servizio.
+
+### Client merchant e UI locale
+
+Esegui la UI sulla macchina che ha accesso all'istanza Ollama desiderata:
+
+```bash
+cd client
+uv sync
+uv run streamlit run app.py
+```
+
+Per uso locale mantieni la UI sul loopback. Se la usi su una rete condivisa, aggiungi autenticazione, TLS, regole firewall e isolamento per merchant: Streamlit è una console di test e non implementa un modello di tenancy.
+
+### Checklist prima della pubblicazione
+
+1. Configura un token MCP robusto e TLS sul gateway/reverse proxy.
+2. Limita l'accesso per merchant e gli strumenti disponibili; applica rate limiting e log senza segreti.
+3. Lascia disabilitati i tool PCI e gli addebiti su contratto salvo deployment dedicati e revisionati.
+4. Avvia i test automatici e verifica gli endpoint health/deployment nel proprio ambiente.
+5. Prova le integrazioni con credenziali Nexi sandbox del merchant prima di passare alla produzione.
+
+La suite locale usa trasporto simulato e non certifica la raggiungibilità o il comportamento live del gateway Nexi.
+## Troubleshooting
+
+| Sintomo | Verifica |
+|---|---|
+| Il client riceve `401` o `403` | Controlla che server e client usino lo stesso `NPG_MCP_AUTH_TOKEN` e che il proxy inoltri `Authorization`. |
+| L'errore chiede la chiave gateway | Inserisci la chiave Nexi nel client/UI. Il server non ha una chiave preconfigurata; verifica che il client invii `X-NPG-API-Key`. |
+| Nexi risponde con chiave non valida | Abbina chiave e ambiente (`test` o `production`) e verifica che il contratto abiliti l'API richiesta. |
+| Il tool non appare in `tools/list` | S2S e addebito contratto sono disabilitati per default; controlla i relativi flag e riavvia il server. |
+| S2S rifiuta la chiamata | Verifica l'abilitazione PCI del tool, la validità dei dati e il flusso 3DS lato browser. I test automatici non sostituiscono una prova sandbox. |
+| La console non elenca i modelli | Controlla che Ollama sia avviato e che `OLLAMA_URL` punti all'istanza raggiungibile dal processo UI. In Docker, usa l'host gateway appropriato. |
+| Streamlit non connette MCP | Controlla URL completo `/mcp`, rete, token bearer e log del server. |
+| REST restituisce 403/404 | Verifica metodo, percorso, versione API e abilitazioni del contratto merchant nei riferimenti Nexi. |
+
+Per vedere i log del server avviato in foreground, usa `LOG_LEVEL=DEBUG`. Rimuovi i segreti dai log prima di condividerli.
+
+Per ripetere i test server:
+
+```bash
+cd server
+uv run python -m unittest discover -s tests -v
+```

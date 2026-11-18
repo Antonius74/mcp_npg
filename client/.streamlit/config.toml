@@ -1,0 +1,16 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "127.0.0.1"
+headless = true
+port = 8081
+showEmailPrompt = false
+
+[theme]
+base = "light"
+primaryColor = "#265f86"
+backgroundColor = "#f3f6f8"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#233442"
+font = "sans serif"

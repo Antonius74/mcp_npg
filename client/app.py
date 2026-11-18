@@ -1,9 +1,11 @@
-"""Streamlit test console: Ollama proposes tools; the merchant client runs them."""
+"""Local merchant console: Ollama proposes NPG tools; the client invokes MCP."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 
 import httpx
 import ollama
@@ -19,33 +21,200 @@ from mcp_runtime import (
 )
 
 
-st.set_page_config(page_title="mcp_npg · test console", page_icon="💳")
-st.title("mcp_npg · console di test")
-st.caption("Ollama propone gli strumenti. Il client MCP conserva le credenziali e invia le chiamate al server.")
+DEFAULT_PROMPT = (
+    "Crea un ordine Hosted Payment Page di test per EUR 1,00, order ID DEMO001. "
+    "Descrizione: Ordine demo. Usa notification URL https://merchant.example/npg/notify, "
+    "return URL https://merchant.example/npg/return e cancel URL "
+    "https://merchant.example/npg/cancel."
+)
 
-with st.sidebar:
-    st.header("Connessioni")
-    mcp_url = st.text_input("URL server MCP", "http://127.0.0.1:8082/mcp")
-    mcp_token = st.text_input("Token servizio MCP", type="password")
-    api_key = st.text_input("Chiave API Nexi", type="password")
-    environment = st.selectbox("Ambiente gateway", ["test", "production"])
-    st.divider()
-    st.caption("Solo per gli strumenti legacy")
-    terminal = st.text_input("Terminale", type="password")
-    alias = st.text_input("Alias", type="password")
-    mac_key = st.text_input("Legacy MAC key", type="password")
-    st.divider()
-    ollama_url = st.text_input("URL Ollama", "http://localhost:11434")
-    model_names: list[str] = []
+
+@st.cache_data(ttl=15, show_spinner=False)
+def ollama_models(base_url: str) -> tuple[list[str], str]:
+    """Return models reachable from this client and an optional connection error."""
     try:
-        tags = httpx.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=2).json()
-        model_names = [item["name"] for item in tags.get("models", [])]
-    except Exception:
-        st.caption("Ollama non raggiungibile: verifica URL e avvio del servizio.")
-    model = st.selectbox("Modello locale", model_names) if model_names else st.text_input("Nome modello Ollama", "qwen3")
+        response = httpx.get(f"{base_url.rstrip('/')}/api/tags", timeout=3)
+        response.raise_for_status()
+        names = [item["name"] for item in response.json().get("models", [])]
+        return names, ""
+    except Exception as exc:
+        return [], str(exc)
+
+
+def visible_tools(credentials: ClientCredentials, mode: str) -> list[dict]:
+    """Load only the credential family selected by the merchant."""
+    catalog = asyncio.run(list_mcp_tools(credentials))
+    result = []
+    for tool in catalog.tools:
+        name = tool.name
+        if name in NEVER_EXPOSE_TO_LLM:
+            continue
+        if mode == "REST · X-Api-Key" and name.startswith("npg_legacy_"):
+            continue
+        if mode == "Legacy · Alias + MAC" and not name.startswith("npg_legacy_"):
+            continue
+        result.append({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": tool.description or "Operazione gateway NPG",
+                "parameters": tool.inputSchema,
+            },
+        })
+    return result
+
+
+def approval_fingerprint(credentials: ClientCredentials, mode: str) -> str:
+    """Bind an approval to the endpoint, environment, credential mode and headers."""
+    payload = {
+        "url": credentials.mcp_url,
+        "environment": credentials.environment,
+        "mode": mode,
+        "headers": credentials.headers(),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def run_model(credentials: ClientCredentials, model: str, ollama_url: str, mode: str) -> None:
+    """Run Ollama until it answers or proposes a mutating call for approval."""
+    client = ollama.Client(host=ollama_url)
+    for _ in range(8):
+        response = client.chat(
+            model=model,
+            messages=st.session_state.messages,
+            tools=st.session_state.tools,
+        )
+        message = response.message
+        calls = message.tool_calls or []
+        stored = message.model_dump(exclude_none=True)
+        if calls:
+            # Execute one proposal at a time so each write has its own approval.
+            stored["tool_calls"] = [calls[0].model_dump(exclude_none=True)]
+        st.session_state.messages.append(stored)
+        if not calls:
+            return
+
+        call = calls[0]
+        name = call.function.name
+        arguments = dict(call.function.arguments or {})
+        if name in NEVER_EXPOSE_TO_LLM:
+            st.session_state.messages.append({
+                "role": "tool",
+                "tool_name": name,
+                "content": "Questo strumento è escluso dall'interfaccia LLM.",
+            })
+            continue
+        if not is_read_only(name, arguments):
+            st.session_state.pending = {
+                "name": name,
+                "arguments": arguments,
+                "fingerprint": approval_fingerprint(credentials, mode),
+            }
+            return
+
+        result = asyncio.run(call_mcp_tool(credentials, name, arguments))
+        st.session_state.messages.append({
+            "role": "tool",
+            "tool_name": name,
+            "content": result_text(result, credentials),
+        })
+    st.session_state.messages.append({
+        "role": "assistant",
+        "content": "Interrotto dopo 8 passaggi di strumenti.",
+    })
+
+
+st.set_page_config(page_title="mcp_npg · console merchant", page_icon="💳", layout="wide")
+st.markdown(
+    """
+    <style>
+    .block-container {max-width: 1120px; padding-top: 2rem;}
+    .eyebrow {font-size: .74rem; letter-spacing: .16em; font-weight: 700; color: #456784;}
+    .subtle {color: #687887; font-size: .9rem;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+st.markdown('<div class="eyebrow">CLIENT MCP · CONSOLE LOCALE</div>', unsafe_allow_html=True)
+title_col, badge_col = st.columns([5, 1])
+with title_col:
+    st.title("NPG MCP Client")
+    st.caption("La console usa Ollama e invoca gli strumenti esposti dal server MCP.")
+with badge_col:
+    badge = "TEST FIRST" if st.session_state.get("environment", "Collaudo") == "Collaudo" else "AMBIENTE LIVE"
+    badge_color = "#e6f3ed" if badge == "TEST FIRST" else "#fff1e8"
+    text_color = "#24654a" if badge == "TEST FIRST" else "#a14620"
+    st.markdown(
+        f"<div style='display:inline-block;margin-top:1.3rem;padding:.45rem .8rem;"
+        f"border-radius:999px;background:{badge_color};color:{text_color};font-size:.75rem;"
+        f"font-weight:700;letter-spacing:.04em'>{badge}</div>",
+        unsafe_allow_html=True,
+    )
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+if "tools" not in st.session_state:
+    st.session_state.tools = []
+if "tool_mode" not in st.session_state:
+    st.session_state.tool_mode = ""
+if "pending" not in st.session_state:
+    st.session_state.pending = None
+if "notice" not in st.session_state:
+    st.session_state.notice = "Pronto. Usa le credenziali e l'ambiente di test del merchant."
+
+with st.container(border=True):
+    st.subheader("Client → Server MCP")
+    st.markdown(
+        "<span class='subtle'>Il server MCP inoltra le chiamate a Nexi. "
+        "Questa console mantiene le credenziali e la connessione Ollama nel client.</span>",
+        unsafe_allow_html=True,
+    )
+
+    top_left, top_right = st.columns([1.2, 1])
+    with top_left:
+        environment_label = st.selectbox("Ambiente", ["Collaudo", "Produzione"], key="environment")
+        environment = "test" if environment_label == "Collaudo" else "production"
+    with top_right:
+        mode = st.selectbox("Modalità credenziali", ["REST · X-Api-Key", "Legacy · Alias + MAC"], key="credential_mode")
+
+    mcp_url = st.text_input(
+        "Server MCP · endpoint",
+        value=os.getenv("NPG_MCP_URL", "http://127.0.0.1:8082/mcp"),
+        help="URL del server NPG, incluso il percorso /mcp.",
+    )
+    mcp_token = st.text_input("Token servizio MCP", type="password")
+
+    if mode == "REST · X-Api-Key":
+        api_key = st.text_input("Chiave API Nexi", type="password", help="Inserita nel client e inviata solo nell'header della chiamata MCP.")
+        terminal = alias = mac_key = ""
+    else:
+        api_key = ""
+        legacy_a, legacy_b = st.columns(2)
+        with legacy_a:
+            terminal = st.text_input("Terminale merchant", type="password")
+            alias = st.text_input("Alias Nexi", type="password")
+        with legacy_b:
+            mac_key = st.text_input("Chiave MAC", type="password", help="Resta nel client e viene inviata solo nell'header della richiesta MCP.")
+
+    ollama_a, ollama_b = st.columns([1.2, 1])
+    with ollama_a:
+        ollama_url = st.text_input("Ollama URL", value=os.getenv("OLLAMA_URL", "http://localhost:11434"))
+    models, model_error = ollama_models(ollama_url)
+    with ollama_b:
+        if models:
+            model = st.selectbox("Modello Ollama", models, index=0, key="ollama_model")
+        else:
+            model = st.text_input("Modello Ollama", value=os.getenv("OLLAMA_MODEL", "qwen3"))
+    if model_error:
+        st.caption("Ollama non raggiungibile: controlla l'URL e che il servizio sia avviato.")
+    st.caption(
+        "Le credenziali vengono inserite nel client e non sono salvate. Se il client gira in Docker, "
+        "usa `host.docker.internal` per raggiungere Ollama sul computer host. "
+        "È visibile al modello solo il tipo di servizio selezionato."
+    )
 
 credentials = ClientCredentials(
-    mcp_url=mcp_url,
+    mcp_url=mcp_url.strip(),
     gateway_api_key=api_key,
     mcp_auth_token=mcp_token,
     environment=environment,
@@ -54,98 +223,109 @@ credentials = ClientCredentials(
     legacy_mac_key=mac_key,
 )
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "tools" not in st.session_state:
-    st.session_state.tools = []
-if "pending" not in st.session_state:
-    st.session_state.pending = None
+with st.container(border=True):
+    st.subheader("Esegui una richiesta end-to-end")
+    prompt = st.text_area("Prompt", value=DEFAULT_PROMPT, height=120, key="request_prompt")
+    has_gateway_credentials = bool(api_key.strip()) if mode == "REST · X-Api-Key" else bool(
+        terminal.strip() and alias.strip() and mac_key.strip()
+    )
+    ready = bool(mcp_url.strip() and mcp_token.strip() and has_gateway_credentials and model.strip() and not model_error)
+    run_col, status_col = st.columns([1, 4])
+    with run_col:
+        run_clicked = st.button("Run with Ollama", type="primary", disabled=not ready or not prompt.strip(), use_container_width=True)
+    with status_col:
+        if not mcp_token.strip():
+            st.caption("Inserisci il token del servizio MCP.")
+        elif not has_gateway_credentials:
+            st.caption("Mancano le credenziali della modalità selezionata.")
+        elif model_error:
+            st.caption("Ollama non risponde all'URL indicato.")
+        else:
+            st.caption("Pronto a inviare la richiesta al modello selezionato.")
 
-if st.button("Carica strumenti MCP"):
-    try:
-        catalog = asyncio.run(list_mcp_tools(credentials))
-        st.session_state.tools = [
-            {"type": "function", "function": {
-                "name": tool.name,
-                "description": tool.description or "Operazione gateway NPG",
-                "parameters": tool.inputSchema,
-            }}
-            for tool in catalog.tools if tool.name not in NEVER_EXPOSE_TO_LLM
-        ]
-        st.success(f"Caricati {len(st.session_state.tools)} strumenti (gli strumenti PCI/ricorrenti sono esclusi).")
-    except Exception as exc:
-        st.error(f"Impossibile leggere il catalogo MCP: {exc}")
-
-for item in st.session_state.messages:
-    display_role = item["role"] if item["role"] in {"user", "assistant"} else "assistant"
-    with st.chat_message(display_role):
-        label = "Risultato strumento" if item["role"] == "tool" else item["role"].capitalize()
-        st.markdown(f"**{label}:**\n\n{item['content']}")
-
-def run_model() -> None:
-    """Run Ollama until it answers or proposes a write needing approval."""
-    client = ollama.Client(host=ollama_url)
-    for _ in range(8):
-        response = client.chat(model=model, messages=st.session_state.messages, tools=st.session_state.tools)
-        msg = response.message
-        calls = msg.tool_calls or []
-        stored = msg.model_dump(exclude_none=True)
-        if calls:
-            stored["tool_calls"] = [calls[0].model_dump(exclude_none=True)]
-        st.session_state.messages.append(stored)
-        if not calls:
-            return
-        # Process one call at a time so each mutation has its own visible approval.
-        call = calls[0]
-        name, arguments = call.function.name, dict(call.function.arguments or {})
-        if name in NEVER_EXPOSE_TO_LLM:
-            st.session_state.messages.append({"role": "tool", "tool_name": name, "content": "Tool non disponibile dal client LLM."})
-            continue
-        if not is_read_only(name, arguments):
-            st.session_state.pending = {"name": name, "arguments": arguments}
-            return
-        result = asyncio.run(call_mcp_tool(credentials, name, arguments))
-        st.session_state.messages.append({"role": "tool", "tool_name": name, "content": result_text(result, credentials)})
-    st.session_state.messages.append({"role": "assistant", "content": "Interrotto dopo 8 passaggi di strumenti."})
-
-if prompt := st.chat_input("Prova una richiesta, ad esempio: leggi l’ordine ORDER1001"):
-    if not st.session_state.tools:
-        st.error("Prima carica gli strumenti MCP.")
-    else:
-        st.session_state.messages.append({"role": "user", "content": prompt})
+    if run_clicked:
         try:
-            run_model()
+            with st.spinner("Connessione al server MCP e caricamento strumenti…"):
+                tools = visible_tools(credentials, mode)
+            if not tools:
+                raise RuntimeError("Il server non ha restituito strumenti disponibili per la modalità selezionata.")
+            st.session_state.tools = tools
+            st.session_state.tool_mode = mode
+            st.session_state.messages = [{"role": "user", "content": prompt.strip()}]
+            st.session_state.pending = None
+            run_model(credentials, model, ollama_url, mode)
+            st.session_state.notice = "In attesa della tua approvazione." if st.session_state.pending else "Richiesta completata."
         except Exception as exc:
-            st.session_state.messages.append({"role": "assistant", "content": f"Errore: {exc}"})
-        st.rerun()
+            st.session_state.notice = f"Errore: {exc}"
+
+    st.markdown("#### Risposta dell'assistente e strumenti")
+    if st.session_state.notice:
+        st.info(st.session_state.notice)
+    if st.session_state.tools:
+        st.caption(f"{len(st.session_state.tools)} strumenti caricati · {st.session_state.tool_mode}")
+    for item in st.session_state.messages:
+        if item["role"] == "user":
+            label, content = "Merchant", item.get("content", "")
+        elif item["role"] == "assistant":
+            label, content = "Assistente", item.get("content", "") or "Proposta di chiamata strumento"
+        else:
+            label = f"Risposta strumento · {item.get('tool_name', '')}"
+            content = item.get("content", "")
+        with st.chat_message("user" if item["role"] == "user" else "assistant"):
+            st.markdown(f"**{label}**")
+            st.write(content)
 
 pending = st.session_state.pending
 if pending:
-    st.warning(f"Chiamata proposta: `{pending['name']}` · ambiente `{environment}`")
-    st.code(json.dumps(pending["arguments"], ensure_ascii=False, indent=2), language="json")
+    approval_matches = pending.get("fingerprint") == approval_fingerprint(credentials, mode)
+    if not approval_matches:
+        st.error("Configurazione cambiata dopo la proposta. Rifiuta la chiamata e invia di nuovo la richiesta con le credenziali corrette.")
+    st.warning(f"Chiamata proposta: `{pending['name']}` · ambiente `{environment_label}`")
+    st.json(pending["arguments"])
     if environment == "production":
-        st.error("Ambiente produzione: controlla importo, ordine e impatto prima di autorizzare.")
-    col_approve, col_reject = st.columns(2)
-    if col_approve.button("Approva ed esegui", type="primary"):
+        st.error("Ambiente produzione: verifica ordine, importo e impatto prima di autorizzare.")
+    approve_col, reject_col = st.columns(2)
+    if approve_col.button("Approva ed esegui", type="primary", key="approve_tool", disabled=not approval_matches):
         try:
             result = asyncio.run(call_mcp_tool(credentials, pending["name"], pending["arguments"]))
-            st.session_state.messages.append({"role": "tool", "tool_name": pending["name"], "content": result_text(result, credentials)})
+            st.session_state.messages.append({
+                "role": "tool",
+                "tool_name": pending["name"],
+                "content": result_text(result, credentials),
+            })
             st.session_state.pending = None
-            run_model()
+            st.session_state.notice = "Chiamata MCP completata."
+            run_model(credentials, model, ollama_url, mode)
+            st.session_state.notice = "In attesa della tua approvazione." if st.session_state.pending else "Richiesta completata."
         except Exception as exc:
-            st.session_state.messages.append({"role": "assistant", "content": f"Errore chiamata MCP: {exc}"})
+            st.session_state.notice = f"Errore chiamata MCP: {exc}"
             st.session_state.pending = None
         st.rerun()
-    if col_reject.button("Rifiuta"):
-        st.session_state.messages.append({"role": "tool", "tool_name": pending["name"], "content": "Operatore ha rifiutato la chiamata."})
+    if reject_col.button("Rifiuta", key="reject_tool"):
+        st.session_state.messages.append({
+            "role": "tool",
+            "tool_name": pending["name"],
+            "content": "Operatore ha rifiutato la chiamata.",
+        })
         st.session_state.pending = None
+        st.session_state.notice = "Chiamata rifiutata; il modello può proseguire senza eseguire l'operazione."
         try:
-            run_model()
+            run_model(credentials, model, ollama_url, mode)
         except Exception as exc:
-            st.session_state.messages.append({"role": "assistant", "content": f"Errore Ollama: {exc}"})
+            st.session_state.notice = f"Errore Ollama: {exc}"
         st.rerun()
 
-if st.button("Nuova conversazione"):
+with st.expander("Percorsi d'integrazione disponibili"):
+    st.markdown(
+        "Il trasporto MCP è Streamable HTTP su `/mcp`. Seleziona REST per ordini, HPP, "
+        "Pay-by-Link, Build e API REST abilitate; seleziona Legacy per Simple Payment, "
+        "Back Office e verifica MAC. Le operazioni mutative richiedono approvazione. "
+        "Gli strumenti S2S con PAN/CVV e l'addebito su contratto memorizzato sono esclusi "
+        "dalla console LLM."
+    )
+
+if st.button("Nuova conversazione", key="new_conversation"):
     st.session_state.messages = []
     st.session_state.pending = None
+    st.session_state.notice = "Pronto. Usa le credenziali e l'ambiente di test del merchant."
     st.rerun()
