@@ -27,6 +27,8 @@ DEFAULT_PROMPT = (
     "return URL https://merchant.example/npg/return e cancel URL "
     "https://merchant.example/npg/cancel."
 )
+REST_MODE = "REST · Nexi API Key"
+LEGACY_MODE = "Legacy · terminali esistenti"
 
 
 @st.cache_data(ttl=15, show_spinner=False)
@@ -49,9 +51,9 @@ def visible_tools(credentials: ClientCredentials, mode: str) -> list[dict]:
         name = tool.name
         if name in NEVER_EXPOSE_TO_LLM:
             continue
-        if mode == "REST · X-Api-Key" and name.startswith("npg_legacy_"):
+        if mode == REST_MODE and name.startswith("npg_legacy_"):
             continue
-        if mode == "Legacy · Alias + MAC" and not name.startswith("npg_legacy_"):
+        if mode == LEGACY_MODE and not name.startswith("npg_legacy_"):
             continue
         result.append({
             "type": "function",
@@ -175,7 +177,7 @@ with st.container(border=True):
         environment_label = st.selectbox("Ambiente", ["Collaudo", "Produzione"], key="environment")
         environment = "test" if environment_label == "Collaudo" else "production"
     with top_right:
-        mode = st.selectbox("Modalità credenziali", ["REST · X-Api-Key", "Legacy · Alias + MAC"], key="credential_mode")
+        mode = st.selectbox("Modalità credenziali", [REST_MODE, LEGACY_MODE], key="credential_mode")
 
     mcp_url = st.text_input(
         "Server MCP · endpoint",
@@ -183,11 +185,19 @@ with st.container(border=True):
         help="URL del server NPG, incluso il percorso /mcp.",
     )
     mcp_token = st.text_input("Token servizio MCP", type="password")
+    st.caption(
+        "Il bearer token autentica il client verso questo server MCP; non è una credenziale Nexi. "
+        "Per le API Nexi correnti la credenziale gateway è la chiave X-Api-Key."
+    )
 
-    if mode == "REST · X-Api-Key":
-        api_key = st.text_input("Chiave API Nexi", type="password", help="Inserita nel client e inviata solo nell'header della chiamata MCP.")
+    if mode == REST_MODE:
+        api_key = st.text_input("Chiave API Nexi (X-Api-Key)", type="password", help="Inserita nel client e inviata al server MCP solo nell'header della chiamata.")
         terminal = alias = mac_key = ""
     else:
+        st.warning(
+            "Compatibilità con specifiche legacy per terminali già attivi. Nexi marca le specifiche precedenti come deprecate e non attiva nuovi terminali con queste specifiche."
+        )
+        st.markdown("[Specifiche Nexi precedenti](https://developer.nexi.it/en/altro-/specifiche-precedenti)")
         api_key = ""
         legacy_a, legacy_b = st.columns(2)
         with legacy_a:
@@ -226,7 +236,7 @@ credentials = ClientCredentials(
 with st.container(border=True):
     st.subheader("Esegui una richiesta end-to-end")
     prompt = st.text_area("Prompt", value=DEFAULT_PROMPT, height=120, key="request_prompt")
-    has_gateway_credentials = bool(api_key.strip()) if mode == "REST · X-Api-Key" else bool(
+    has_gateway_credentials = bool(api_key.strip()) if mode == REST_MODE else bool(
         terminal.strip() and alias.strip() and mac_key.strip()
     )
     ready = bool(mcp_url.strip() and mcp_token.strip() and has_gateway_credentials and model.strip() and not model_error)

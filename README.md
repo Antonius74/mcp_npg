@@ -37,7 +37,15 @@ Il server pubblica strumenti MCP per API REST v1 NPG/XPay, pagamenti ospitati, P
 | `npg_s2s_init`, `npg_s2s_pay` | SVS Server-to-Server v2 | Inizializza e completa un flusso S2S; opt-in PCI |
 | `npg_legacy_contract_payment` | Addebito contratto legacy | Addebita una carta memorizzata; opt-in |
 
-Gli ultimi tre strumenti sono esclusi per default. Vedi [riferimento strumenti](#riferimento-dettagliato-strumenti-e-integrazione-merchant) per i dettagli e [sicurezza](#sicurezza-e-credenziali) per i limiti di esposizione.
+Gli strumenti S2S e l'addebito su contratto sono esclusi per default. Vedi [riferimento strumenti](#riferimento-dettagliato-strumenti-e-integrazione-merchant) per i dettagli e [sicurezza](#sicurezza-e-credenziali) per i limiti di esposizione.
+
+## Autenticazione Nexi e autenticazione MCP
+
+Per le API Nexi correnti usate da questo progetto (REST v1 e S2S v2), la credenziale gateway è la sola `X-Api-Key`. Nexi richiede anche header di protocollo come `Correlation-Id`; alcuni endpoint usano `Idempotency-Key`. Questi identificano/tracciano le richieste e non sono credenziali aggiuntive. Il server MCP riceve la chiave dal client in `X-NPG-API-Key` e la inoltra a Nexi come `X-Api-Key`.
+
+`NPG_MCP_AUTH_TOKEN` è invece una protezione aggiunta da questo progetto per l'endpoint `/mcp`: il client lo invia in `Authorization: Bearer ...` per autenticarsi al nostro server. Non è richiesto da Nexi e non sostituisce la chiave API gateway.
+
+La modalità `Legacy · terminali esistenti` riguarda protocolli distinti delle specifiche precedenti, che usano terminale, alias e MAC key. Nexi le marca come deprecate, mantiene la relativa documentazione in sola lettura e dichiara che non attiva nuovi terminali con tali specifiche. Usala solo per terminali già abilitati; per una nuova integrazione seleziona REST/API Key. Le operazioni legacy non sono intercambiabili con le transazioni delle API correnti. Vedi [introduzione API Nexi](https://developer.nexi.it/en/api/introduzione) e [specifiche precedenti](https://developer.nexi.it/en/altro-/specifiche-precedenti).
 
 ## Requisiti
 
@@ -113,7 +121,7 @@ I test S2S usano transport HTTP simulato e dati sintetici. Verificano costruzion
 |---|---|---|
 | `NPG_MCP_HOST` | Server | Interfaccia di bind; default `127.0.0.1` |
 | `NPG_MCP_PORT` | Server | Porta HTTP; default `8082` |
-| `NPG_MCP_AUTH_TOKEN` | Server | Token bearer obbligatorio per il client |
+| `NPG_MCP_AUTH_TOKEN` | Server | Token bearer obbligatorio per autenticare il client all'endpoint MCP; non è una credenziale Nexi |
 | `NPG_ENABLE_PCI_TOOLS` | Server | Abilita S2S PAN/CVV; default `false` |
 | `NPG_ENABLE_LEGACY_CONTRACT_CHARGES` | Server | Abilita addebito contratto; default `false` |
 | `NPG_MCP_URL` | Client | Endpoint MCP usato dalla CLI e dagli esempi |
@@ -131,6 +139,8 @@ Le chiavi Nexi non sono variabili di configurazione server. Sono inserite nel cl
 ## Riferimenti Nexi
 
 - [Portale sviluppatori Nexi](https://developer.nexi.it/en)
+- [Introduzione API e autenticazione X-Api-Key](https://developer.nexi.it/en/api/introduzione)
+- [Specifiche Nexi precedenti (deprecate)](https://developer.nexi.it/en/altro-/specifiche-precedenti)
 - [Creazione ordine Hosted Payment Page](https://developer.nexi.it/en/api/post-orders-hpp)
 - [Creazione ordine Pay-by-Link](https://developer.nexi.it/en/api/post-orders-paybylink)
 - [Creazione ordine Build](https://developer.nexi.it/en/api/post-orders-build)
