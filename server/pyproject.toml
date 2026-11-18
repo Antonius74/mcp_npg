@@ -1,7 +1,7 @@
 [project]
-name = "mcp_npg"
+name = "npg-mcp-server"
 version = "0.2.0"
-description = "Nexi NPG/XPay payment gateway MCP server over Streamable HTTP"
+description = "NPG/XPay MCP server; receives gateway credentials per client request"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-mcp_npg = "mcp_npg.__main__:main"
+npg-mcp-server = "npg_mcp_server.__main__:main"
 
 [dependency-groups]
 # Development and static-analysis tools.

@@ -1,6 +1,6 @@
 """Nexi XPay/NPG gateway tools exposed by the merchant MCP service.
 
-Credentials stay in the service environment. The generic REST tool deliberately
+Credentials are supplied by the merchant client per MCP request. The generic REST tool deliberately
 uses a fixed Nexi origin and rejects cardholder data fields in its JSON body.
 """
 
@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+
+from .auth import current_gateway_credentials
 
 REST_BASES = {
     "test": "https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v1",
@@ -43,11 +45,9 @@ LEGACY_RECURRING = {
 def _api_key(environment: str) -> str:
     if environment not in REST_BASES:
         raise ValueError("environment must be 'test' or 'production'")
-    key = os.getenv(f"NEXI_XPAY_{environment.upper()}_API_KEY", "").strip()
-    if not key and environment == "test":
-        key = os.getenv("NEXI_XPAY_API_KEY", "").strip()
+    key = current_gateway_credentials().api_key
     if not key:
-        raise ValueError(f"Nexi XPay API key is not configured for {environment}")
+        raise ValueError("enter the Nexi gateway API key in the MCP client or test UI")
     return key
 
 
@@ -161,16 +161,12 @@ def _minor_units(amount: str) -> str:
 
 
 def _legacy_credentials() -> tuple[str, str, str]:
-    terminal = os.getenv("XPAY_DEFAULT_TERMINAL", "").strip()
-    alias = os.getenv("XPAY_DEFAULT_ALIAS", "").strip()
-    path = os.getenv("XPAY_LEGACY_MAC_KEY_FILE", "/run/secrets/xpay_legacy_mac_key")
-    try:
-        with open(path, encoding="utf-8") as secret_file:
-            mac_key = secret_file.read().strip()
-    except OSError:
-        mac_key = ""
+    credentials = current_gateway_credentials()
+    terminal = credentials.terminal
+    alias = credentials.alias
+    mac_key = credentials.legacy_mac_key
     if not terminal or not alias or not mac_key:
-        raise ValueError("legacy XPay credentials are not configured")
+        raise ValueError("enter legacy gateway credentials in the MCP client or test UI")
     return terminal, alias, mac_key
 
 
@@ -216,7 +212,7 @@ def register_npg_gateway_tools(mcp: FastMCP) -> None:
         query: dict | None = None,
         idempotency_key: str | None = None,
     ) -> Any:
-        """Call a documented Nexi XPay REST v1 endpoint with server-side credentials.
+        """Call a documented Nexi XPay REST v1 endpoint using credentials supplied by the client.
 
         Supports orders, operations, captures/refunds/cancels, HPP, Pay-by-Link,
         Build, payment methods, contracts and merchant-enabled Disputeless APIs.

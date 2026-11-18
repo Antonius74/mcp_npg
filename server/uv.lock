@@ -391,7 +391,7 @@ wheels = [
 ]
 
 [[package]]
-name = "mcp-npg"
+name = "npg-mcp-server"
 version = "0.2.0"
 source = { editable = "." }
 dependencies = [

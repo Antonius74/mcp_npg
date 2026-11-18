@@ -29,4 +29,4 @@ USER merchant
 
 EXPOSE 8082
 
-ENTRYPOINT ["mcp_npg"]
+ENTRYPOINT ["npg-mcp-server"]
