@@ -49,6 +49,7 @@ from .models.product_types import ProductResults
 from .payments import PaymentProcessor
 from .payments.exceptions import PspUpstreamError
 from .payments import build_default_registry as build_payment_registry
+from .npg_gateway import register_npg_gateway_tools
 from .payments.models import PaymentStatus
 from .prestashop_store import PrestaShopStore
 from .merchants import MerchantRegistry, build_default_registry
@@ -593,4 +594,5 @@ def build_server(
 
         return CompleteCheckoutError(message=result.message or "Payment failed.")
 
+    register_npg_gateway_tools(mcp)
     return mcp

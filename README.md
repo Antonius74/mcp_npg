@@ -1,9 +1,11 @@
-# UCP Merchant MCP Server
+# NPG Commerce MCP Server (`mcp_npg`)
 
-MCP server that exposes the [Universal Commerce Protocol (UCP)](https://ucp.dev)
-shopping tools of a merchant over **Streamable HTTP**, with payments
-processed through **NPG** (Google Pay and stored-card contracts with 3D
-Secure).
+MCP server that exposes merchant shopping tools from the [Universal Commerce
+Protocol (UCP)](https://ucp.dev) and the Nexi **NPG/XPay payment gateway** over
+**Streamable HTTP**. It supports PrestaShop checkout as well as the wider
+gateway surface: REST v1, Hosted Payment Page, Pay-by-Link, Build, Server-to-
+Server, legacy checkout/Back Office/recurring services, and notification MAC
+verification.
 
 This implementation integrates with PrestaShop 8 through the `ucpconnector`
 module. The store adapter can be replaced with another commerce backend while
@@ -27,7 +29,7 @@ address and pay.
                                         Nexi NPG API
 ```
 
-## Tools
+## MCP tools
 
 The MCP endpoint is `http://<host>:<port>/mcp`. The process also serves an
 unauthenticated liveness endpoint at `http://<host>:<port>/healthz`; it returns
@@ -43,6 +45,38 @@ unauthenticated liveness endpoint at `http://<host>:<port>/healthz`; it returns
 | `update_customer_details` | Apply the delivery address chosen by the user, then start payment. |
 | `start_payment` | Move the checkout to `ready_for_complete`, or report what is missing. |
 | `complete_checkout` | Charge the UCP payment instrument and place the order on PrestaShop. |
+
+The server also registers these gateway tools. They use server-side configured
+credentials; do not pass API keys or MAC secrets through prompts.
+
+| Tool | Gateway service | Notes |
+|---|---|---|
+| `npg_rest_call` | XPay REST v1 passthrough | Documented merchant-enabled paths for orders, operations, refunds/captures/cancels, payment methods, contracts, Build, Pay-by-Link, and enabled Disputeless APIs. PAN/CVV fields are rejected. |
+| `npg_create_hpp_order` | Hosted Payment Page | Creates a hosted checkout session. |
+| `npg_create_paybylink` | Pay-by-Link | Creates a customer payment link. |
+| `npg_create_build_order` | XPay Build | Card entry stays in Nexi-hosted iframes. |
+| `npg_legacy_simple_payment` | Legacy Simple Payment | Returns a signed browser form; payment starts only when the customer browser submits it. |
+| `npg_legacy_backoffice` | Legacy Back Office | Capture, void/refund, order details, and order report. |
+| `npg_legacy_notification_mac` | Legacy notification helper | Calculates the expected MAC for constant-time comparison in merchant code. |
+| `npg_s2s_init`, `npg_s2s_pay` | Direct Server-to-Server | Direct PAN/CVV service; tools are omitted from the MCP catalog unless `NPG_ENABLE_PCI_TOOLS=true`. Requires a PCI-scoped SAQ D backend and Nexi enablement. |
+| `npg_legacy_contract_payment` | Legacy stored-card recurring | Charges a previously stored contract; tool is omitted unless `NPG_ENABLE_LEGACY_CONTRACT_CHARGES=true`. |
+
+The REST passthrough supports the documented resources available to the
+merchant's product and contract. Typical path families include:
+
+| Resource family | Path examples |
+|---|---|
+| Orders and payment initialization | `/orders`, `/orders/{orderId}`, `/orders/mit`, `/orders/card_verification`, `/orders/moto`, `/orders/googlepay` |
+| Operations | `/operations`, `/operations/{operationId}`, `/operations/{operationId}/captures`, `/operations/{operationId}/refunds`, `/operations/{operationId}/cancels` |
+| Pay-by-Link | `/orders/paybylink`, `/orders/paybylink/{linkId}`, `/orders/paybylink/{linkId}/renewals`, `/paybylink/{linkId}/cancels` |
+| Build | `/orders/build`, `/build/finalize_payment`, `/build/cancel`, `/build/state`, `/build/cardData`, `/build/integrity`, `/build/confirm_payment` |
+| Payment methods and contracts | `/payment_methods`, `/contracts/customers/{customerId}`, `/contracts/{contractId}/deactivation` |
+| Disputeless (if enabled) | `/terms_and_conditions`, `/incrementals`, `/delay_charges`, `/no_shows`, `/reservations`, `/structures`, `/structure_conditions`, `/custom_fields` |
+
+These route families are examples, not a guarantee that all operations are
+enabled for a merchant. Nexi authorization and the merchant contract decide
+which API calls succeed. The generic tool is pinned to Nexi's configured API
+origin and does not accept an arbitrary host.
 
 ## Payment handlers
 
@@ -80,8 +114,9 @@ Minimum set for a working deployment:
 | `S2S_JWT_PUBLIC_KEY` | Base64-encoded PEM. Without it the server does not start. |
 | `PRESTASHOP_UCP_BASE` | Shop root URL. Without it the server does not start. |
 | `PRESTASHOP_WS_BASE`, `PRESTASHOP_WS_KEY` | Optional address book; the key is also used for connector authentication when configured by the module. |
-| `NEXI_XPAY_API_KEY` | Without it real Nexi and Google Pay handlers are not registered. |
+| `NEXI_XPAY_API_KEY` | Test REST key, used by the payment handlers and test gateway tools. |
 | `NEXI_XPAY_RESULT_URL`, `NEXI_XPAY_CANCEL_URL` | Buyer redirect targets for hosted 3DS checkout. |
+| `NEXI_XPAY_PRODUCTION_API_KEY` | Optional production API key for gateway tools. Production operations fail closed if it is missing. |
 
 Create a dedicated RSA key pair for the business-agent-to-merchant trust
 relationship. Give the agent the private key and configure this server with the
@@ -160,8 +195,8 @@ The tests need no external service. The MCP tool tests run the real
 ## Docker
 
 ```bash
-docker build -t ucp-merchant-mcp .
-docker run --rm -p 8082:8082 --env-file .env ucp-merchant-mcp
+docker build -t mcp-npg .
+docker run --rm -p 8082:8082 --env-file .env mcp-npg
 ```
 
 The image binds `0.0.0.0:8082`, runs as a non-root user and contains no `.env`:
@@ -169,9 +204,9 @@ every variable must be provided at runtime.
 
 ## Deployment notes
 
-- **Secrets**: inject `NEXI_XPAY_API_KEY`, `NEXI_GOOGLEPAY_API_KEY` and
-  `PRESTASHOP_WS_KEY` from a secret store (e.g. Azure Key Vault references),
-  not as plain configuration.
+- **Secrets**: inject `NEXI_XPAY_API_KEY`, `NEXI_XPAY_PRODUCTION_API_KEY`,
+  `NEXI_GOOGLEPAY_API_KEY`, `PRESTASHOP_WS_KEY` and the legacy MAC key from a
+  secret store (e.g. Azure Key Vault references), not as plain configuration.
 - **Ingress**: expose port `8082` and terminate TLS at the platform ingress.
   The business agent must reach `https://<host>/mcp`.
 - **Health probes**: `GET /healthz` is unauthenticated and can be used as an
@@ -217,3 +252,22 @@ does not include a browser-based shopping console: a business agent or MCP
 client drives catalog, checkout, address, and payment tools. The private
 PrestaShop and Nexi credentials remain server-side. The service accepts only
 JWT-authenticated MCP requests, except for the liveness endpoint.
+
+## Gateway safety and production rollout
+
+All MCP routes are behind the RS256 agent JWT gate. Keep payment credentials in
+the service secret store. The business agent must apply human or application
+approval before dispatching a charge, capture, refund, cancellation, recurring
+charge, or any REST mutation. Do not expose `npg_rest_call` as an unrestricted
+LLM tool without such an approval policy.
+
+The default payment key is used for test calls. Configure
+`NEXI_XPAY_PRODUCTION_API_KEY` separately before selecting `environment="production"`.
+Direct S2S tools that accept PAN/CVV and the legacy saved-contract charge tool
+are disabled and absent from `tools/list` unless their respective explicit
+feature flag is enabled. Keep both disabled on shared or internet-facing MCP
+servers. Raw PAN/CVV must never enter a conversational prompt or model context.
+
+Legacy Back Office and recurring services require the separate terminal,
+alias, and MAC key configuration documented in [`env.example`](env.example).
+The legacy MAC key must be mounted as a read-only runtime secret.
