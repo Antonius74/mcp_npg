@@ -1,119 +1,183 @@
-# Integration guide
+# Merchant gateway integration
 
-This guide describes how a business agent should use the UCP Merchant MCP
-service. The agent owns the user conversation and signs an RS256 bearer token;
-the merchant service owns PrestaShop and payment-provider access.
-
-## Request path
+This MCP service is the merchant-facing adapter to Nexi NPG/XPay. It contains no CMS or storefront integration. The LLM client connects to `/mcp`; the MCP server chooses the fixed Nexi environment endpoint and injects the matching Nexi API key server-side.
 
 ```text
-Shopper → business agent → HTTPS MCP endpoint → PrestaShop UCP connector
-                                               └→ Nexi XPay (when paying)
+Merchant LLM application -- Authorization: Bearer <NPG_MCP_AUTH_TOKEN> --> mcp_npg
+                                                                         |
+                                               X-Api-Key: <NEXI_XPAY_*_API_KEY>
+                                                                         v
+                                                                    Nexi NPG
 ```
 
-The MCP endpoint is `/mcp` over Streamable HTTP. Each request must include a
-short-lived JWT signed by the business agent's private RSA key. The merchant
-service verifies its signature, issuer, audience, and time claims before any
-MCP tool is reached. `GET /healthz` is the only unauthenticated HTTP route.
+## Tool catalogue and call shapes
 
-## Typical checkout sequence
+All examples below use `environment="test"`. Amounts for REST payment requests are integer minor units: `1000` means EUR 10.00. Keep production credentials and operations isolated from test.
 
-1. Call `search_shopping_catalog` to find products and purchasable variants.
-2. Call `add_to_checkout` with the selected product/variant identifier and
-   quantity. Save the returned checkout ID in the agent's session state.
-3. Use `get_checkout` to show the current items, totals, and fulfillment state.
-4. Ask the shopper for any missing delivery information. Call
-   `update_customer_details`, then `start_payment` to validate readiness.
-5. Present the payment options available to the checkout. After the shopper
-   chooses and authorizes one, call `complete_checkout` with the UCP payment
-   instrument.
-6. Handle the typed result: success, more information required, or a hosted
-   payment redirect for a cardholder verification challenge. For a redirect,
-   send the shopper to the returned URL and later refresh checkout state.
+### Read-only tools
 
-The service returns structured UCP checkout data. The business agent should
-render the returned totals, messages, and fulfillment destinations instead of
-reconstructing state from conversational text.
+`npg_get_order`:
 
-## Payment behavior
+```json
+{"environment":"test","order_id":"ORDER1001"}
+```
 
-`complete_checkout` uses the instrument's `handler_id` and credential type to
-select a server-side handler. The Nexi handler supports stored-contract MIT and
-CIT flows; CIT may return a hosted 3DS redirect. Google Pay uses the payment
-token delivered by the trusted client integration. The mock handler is
-available only when an instrument explicitly selects it and is intended for
-tests and development.
+`npg_get_operation`:
 
-Never ask an LLM to collect or retain primary account numbers, CVV/CVC, or
-other raw card details. Keep Google Pay tokens and stored-contract identifiers
-out of prompts and logs. For production, use a merchant-approved payment
-flow, obtain the required customer consent, and configure credentials in a
-secret manager. Nexi production enablement and compliance obligations depend
-on the merchant's contract and integration model.
+```json
+{"environment":"test","operation_id":"OP123"}
+```
 
-## Gateway service tools
+`npg_list_payment_methods`:
 
-Alongside the UCP checkout sequence, the MCP catalog exposes direct gateway
-tools for merchant-enabled Nexi services:
+```json
+{"environment":"test","currency":"EUR"}
+```
 
-- `npg_rest_call` dispatches documented XPay REST v1 paths for orders,
-  operations, captures/refunds/cancellations, contracts, payment methods,
-  Build, Pay-by-Link, and enabled Disputeless resources.
-- `npg_create_hpp_order`, `npg_create_paybylink`, and
-  `npg_create_build_order` provide dedicated payment-session helpers.
-- `npg_legacy_simple_payment`, `npg_legacy_backoffice`, and
-  `npg_legacy_notification_mac` support the legacy browser form, Back Office
-  actions/reporting, and notification verification.
-- `npg_s2s_init` and `npg_s2s_pay` are omitted unless
-  `NPG_ENABLE_PCI_TOOLS=true`. They accept raw PAN/CVV and must only be used by
-  an isolated PCI DSS SAQ D merchant backend approved by Nexi.
-- `npg_legacy_contract_payment` is omitted unless
-  `NPG_ENABLE_LEGACY_CONTRACT_CHARGES=true`. It submits a charge against a
-  saved-card contract and requires explicit customer consent.
+`npg_get_paybylink`:
 
-The REST tool selects a fixed Nexi environment and uses a server-side key:
-`NEXI_XPAY_API_KEY` (or `NEXI_XPAY_TEST_API_KEY`) for test and
-`NEXI_XPAY_PRODUCTION_API_KEY` for production. It does not accept arbitrary
-hosts, API keys, or raw card fields. A merchant contract can leave some of the
-documented route families unavailable.
+```json
+{"environment":"test","link_id":"LINK123"}
+```
 
-Treat every create, capture, refund, cancellation, recurring charge, and
-mutating REST request as a financial action: the calling merchant application
-must obtain the required approval before dispatching it. Never expose the
-generic REST tool to an LLM without a reviewed allowlist and approval policy.
+### Payment session tools
 
-## Identity and credential injection
+`npg_create_hpp_order` creates a hosted order and returns the Nexi payment-session/redirect data. Card entry takes place on the hosted Nexi page.
 
-The JWT authenticates the business agent process to this merchant service; it
-does not identify a shopper by itself. The trusted agent must derive buyer
-identity from its own authenticated session and pass only the appropriate
-checkout information. Use short expirations and rotate the agent key pair
-through a coordinated rollout.
+```json
+{
+  "environment":"test",
+  "order_id":"ORDER1002",
+  "amount":"1000",
+  "currency":"EUR",
+  "description":"Test order",
+  "notification_url":"https://merchant.example/npg/notify",
+  "return_url":"https://merchant.example/npg/return",
+  "cancel_url":"https://merchant.example/npg/cancel",
+  "customer_email":"buyer@example.com",
+  "language":"ita"
+}
+```
 
-Keep all of these values outside prompts and source control:
+`npg_create_paybylink` creates a payment link request:
 
-- `S2S_JWT_PUBLIC_KEY` (public verification key; private signing key belongs
-  only to the agent)
-- `PRESTASHOP_WS_KEY`
-- `NEXI_XPAY_API_KEY` and `NEXI_GOOGLEPAY_API_KEY`
+```json
+{
+  "environment":"test",
+  "order_id":"ORDER1003",
+  "amount":"2500",
+  "currency":"EUR",
+  "description":"Invoice 1003",
+  "notification_url":"https://merchant.example/npg/notify",
+  "expiration_date":"2027-01-31"
+}
+```
 
-`env.example` documents the full configuration surface and defaults. The
-server starts without Nexi credentials, but real Nexi and Google Pay handlers
-will not be registered.
+`npg_create_build_order` creates a Build session. The buyer enters card information in Nexi-hosted iframes:
 
-## Deployment checklist
+```json
+{
+  "environment":"test",
+  "order_id":"ORDER1004",
+  "amount":"1200",
+  "currency":"EUR",
+  "description":"Build test",
+  "merchant_url":"https://merchant.example/checkout",
+  "notification_url":"https://merchant.example/npg/notify"
+}
+```
 
-- Provide all required variables through the platform's secret/configuration
-  mechanism; do not bake `.env` into the image.
-- Terminate TLS at a trusted ingress and publish only the protected MCP route
-  to the business agent.
-- Allow outbound traffic from the container to the configured PrestaShop and
-  Nexi endpoints.
-- Configure `GET /healthz` on port `8082` as a liveness probe.
-- Run one replica while checkout mappings and in-progress 3DS state are held
-  in process memory. Do not restart during an active checkout.
-- Monitor stderr logs, and avoid logging bearer tokens, payment instruments,
-  or provider credentials.
+### REST v1 passthrough
 
-For configuration examples and Docker commands, see the repository
-[README](../README.md).
+`npg_rest_call` supports `GET`, `POST`, `PATCH`, and `DELETE`. The origin is fixed to the Nexi test or production URL; path traversal, absolute URLs, unsupported methods, and cardholder data fields are rejected. The caller supplies the path and the request body from the corresponding Nexi product API documentation.
+
+Read an order:
+
+```json
+{"environment":"test","method":"GET","path":"/orders/ORDER1001"}
+```
+
+Look up a payment operation:
+
+```json
+{"environment":"test","method":"GET","path":"/operations/OP123"}
+```
+
+Create a REST HPP order (the dedicated `npg_create_hpp_order` tool is recommended for this flow):
+
+```json
+{
+  "environment":"test",
+  "method":"POST",
+  "path":"/orders/hpp",
+  "idempotency_key":"ORDER1005-HPP-1",
+  "body":{
+    "order":{"orderId":"ORDER1005","amount":"1000","currency":"EUR","description":"Test purchase"},
+    "paymentSession":{"actionType":"PAY","amount":"1000","language":"ita","captureType":"IMPLICIT","resultUrl":"https://merchant.example/return","cancelUrl":"https://merchant.example/cancel","notificationUrl":"https://merchant.example/notify"}
+  }
+}
+```
+
+Common resource families include:
+
+| Service | REST v1 examples |
+|---|---|
+| Orders and initiation | `/orders`, `/orders/{orderId}`, `/orders/hpp`, `/orders/mit`, `/orders/card_verification`, `/orders/moto`, `/orders/googlepay` |
+| Operations | `/operations`, `/operations/{operationId}`, `/operations/{operationId}/captures`, `/operations/{operationId}/refunds`, `/operations/{operationId}/cancels` |
+| Pay-by-Link | `/orders/paybylink`, `/orders/paybylink/{linkId}`, `/orders/paybylink/{linkId}/renewals`, `/paybylink/{linkId}/cancels` |
+| Build | `/orders/build`, `/build/finalize_payment`, `/build/cancel`, `/build/state`, `/build/cardData`, `/build/integrity`, `/build/confirm_payment` |
+| Payment methods and contracts | `/payment_methods`, `/contracts/customers/{customerId}`, `/contracts/{contractId}/deactivation` |
+| Disputeless, when enabled | `/terms_and_conditions`, `/incrementals`, `/delay_charges`, `/no_shows`, `/reservations`, `/structures`, `/structure_conditions`, `/custom_fields` |
+
+Use the exact JSON schema and allowed action for the merchant's Nexi contract. This service does not guarantee that a particular route is enabled for every merchant. It deliberately rejects PAN/CVV and related card fields from the generic REST tool.
+
+### Legacy services
+
+`npg_legacy_simple_payment` prepares, but does not submit, a browser form:
+
+```json
+{
+  "environment":"test",
+  "transaction_code":"DEMO1001",
+  "amount":"10.00",
+  "return_url":"https://merchant.example/return",
+  "cancel_url":"https://merchant.example/cancel",
+  "notification_url":"https://merchant.example/notify"
+}
+```
+
+`npg_legacy_backoffice` supports `capture`, `void_or_refund`, `order_details`, and `list_orders`. For example:
+
+```json
+{"environment":"test","operation":"order_details","transaction_code":"DEMO1001"}
+```
+
+```json
+{"environment":"test","operation":"capture","transaction_code":"DEMO1001","amount":"1000"}
+```
+
+`npg_legacy_notification_mac` computes the expected notification MAC from the received fields. Merchant code must compare the received and expected MAC using a constant-time comparison.
+
+`npg_legacy_contract_payment` charges a stored contract and is omitted from the tool catalog unless `NPG_ENABLE_LEGACY_CONTRACT_CHARGES=true`. It requires the `contract_id`, transaction code, amount in EUR minor units, and Nexi group code. Enable only after implementing customer-consent and payment-approval requirements.
+
+### Direct Server-to-Server
+
+`npg_s2s_init` and `npg_s2s_pay` use Nexi's current SVS v2 endpoints. They accept raw card data and are not suitable for LLM exposure. The server omits them from `tools/list` unless `NPG_ENABLE_PCI_TOOLS=true`; enabling them requires an isolated PCI DSS SAQ D merchant application and Nexi approval. Prefer HPP or Build for LLM-driven checkout.
+
+## Authentication and credential boundaries
+
+- `NPG_MCP_AUTH_TOKEN` authenticates the merchant's client to this MCP service using `Authorization: Bearer ...`.
+- `NEXI_XPAY_TEST_API_KEY` and `NEXI_XPAY_PRODUCTION_API_KEY` authenticate this service to Nexi using `X-Api-Key`.
+- Legacy terminal, alias, and MAC key are separate credentials. The MAC key is loaded from a read-only secret file.
+- Never put any credential in a prompt, model-visible tool argument, repository, or log.
+
+For remote model-provider MCP connectors, the provider calls the merchant's public HTTPS endpoint, so the configured MCP bearer token is sent as an authentication header to that provider's service. If that is not allowed by the merchant's data policy, use a merchant-hosted MCP client in the application and connect the model through an approval-gated tool loop instead.
+
+## Production deployment
+
+1. Inject a unique, high-entropy `NPG_MCP_AUTH_TOKEN` and Nexi keys from a secret manager.
+2. Set a public HTTPS URL behind an authenticated gateway or network policy. Do not publish an unauthenticated MCP endpoint.
+3. Leave the direct S2S and saved-contract feature flags disabled on LLM-facing deployments.
+4. Apply an allowlist and per-action confirmation policy before any charge, capture, refund, cancel, recurring charge, or REST mutation.
+5. Use idempotency keys where supported, and log merchant order IDs and gateway correlation IDs without logging tokens, PAN/CVV, or MAC keys.
+6. Validate test-environment callbacks and error handling before enabling production credentials.

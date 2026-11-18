@@ -1,4 +1,4 @@
-"""Nexi XPay/NPG gateway tools exposed alongside the UCP checkout tools.
+"""Nexi XPay/NPG gateway tools exposed by the merchant MCP service.
 
 Credentials stay in the service environment. The generic REST tool deliberately
 uses a fixed Nexi origin and rejects cardholder data fields in its JSON body.
@@ -176,6 +176,36 @@ def _legacy_credentials() -> tuple[str, str, str]:
 
 def register_npg_gateway_tools(mcp: FastMCP) -> None:
     """Add the documented Nexi gateway surface to the existing merchant server."""
+
+    @mcp.tool()
+    async def npg_get_order(environment: str, order_id: str) -> Any:
+        """Read an order by merchant order ID. This tool is read-only."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,27}", order_id):
+            raise ValueError("order_id must be 1-27 safe identifier characters")
+        return await _rest(environment, "GET", f"/orders/{order_id}")
+
+    @mcp.tool()
+    async def npg_get_operation(environment: str, operation_id: str) -> Any:
+        """Read a payment operation by operation ID. This tool is read-only."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", operation_id):
+            raise ValueError("operation_id must be 1-128 safe identifier characters")
+        return await _rest(environment, "GET", f"/operations/{operation_id}")
+
+    @mcp.tool()
+    async def npg_list_payment_methods(environment: str, currency: str = "EUR") -> Any:
+        """List payment methods available to this merchant. This tool is read-only."""
+        if not re.fullmatch(r"[A-Z]{3}", currency):
+            raise ValueError("currency must be an ISO 4217 alphabetic code")
+        return await _rest(
+            environment, "GET", "/payment_methods", query={"currency": currency}
+        )
+
+    @mcp.tool()
+    async def npg_get_paybylink(environment: str, link_id: str) -> Any:
+        """Read a Pay-by-Link request by link ID. This tool is read-only."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", link_id):
+            raise ValueError("link_id must be 1-128 safe identifier characters")
+        return await _rest(environment, "GET", f"/orders/paybylink/{link_id}")
 
     @mcp.tool()
     async def npg_rest_call(
