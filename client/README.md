@@ -29,4 +29,4 @@ Il client chiede i segreti con prompt nascosti; non passarli come argomenti CLI.
 
 ## Esempi LLM
 
-Gli esempi implementano tool calling nell'applicazione merchant. OpenAI, Gemini, Anthropic e Ollama ricevono solo schema e argomenti degli strumenti; il codice client esegue poi la chiamata MCP con i propri header. Dettagli e comandi: [docs/llm-clients.md](docs/llm-clients.md).
+Gli esempi implementano tool calling nell'applicazione merchant. OpenAI, Gemini, Anthropic e Ollama ricevono solo schema e argomenti degli strumenti; il codice client esegue poi la chiamata MCP con i propri header. Dettagli e comandi: [python-examples.md](python-examples.md).

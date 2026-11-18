@@ -9,7 +9,7 @@ Gli esempi in `examples/` usano il function calling del provider ma mantengono i
 5. dopo l'approvazione il client chiama il server MCP, aggiungendo le credenziali in header;
 6. il risultato torna al modello come risultato dello strumento.
 
-La chiave gateway e le credenziali legacy non appaiono nei messaggi al provider. Il client usa prompt nascosti (`getpass`) e non accetta segreti negli argomenti CLI. Per la UI locale Ollama vedere [README client](../README.md).
+La chiave gateway e le credenziali legacy non appaiono nei messaggi al provider. Il client usa prompt nascosti (`getpass`) e non accetta segreti negli argomenti CLI. Per la UI locale Ollama vedere [README client](README.md).
 
 ## Installazione
 
@@ -18,7 +18,7 @@ cd client
 uv sync --extra all
 ```
 
-Avviare prima il server MCP (istruzioni in [server README](../../server/README.md)); poi impostare il solo URL MCP e le chiavi API del provider LLM richiesto:
+Avviare prima il server MCP (istruzioni in [server README](../server/README.md)); poi impostare il solo URL MCP e le chiavi API del provider LLM richiesto:
 
 ```bash
 export NPG_MCP_URL="https://mcp.merchant.example/mcp"
@@ -39,7 +39,7 @@ export OPENAI_MODEL="gpt-6.2-sol"
 uv run python examples/openai_responses.py
 ```
 
-[`examples/openai_responses.py`](../examples/openai_responses.py) usa Responses API function calling. I tool REST che mutano stato richiedono digitare `APPROVE TEST` (o `APPROVE PRODUCTION`) nel terminale client.
+[`examples/openai_responses.py`](examples/openai_responses.py) usa Responses API function calling. I tool REST che mutano stato richiedono digitare `APPROVE TEST` (o `APPROVE PRODUCTION`) nel terminale client.
 
 ## Gemini
 
@@ -51,7 +51,7 @@ export GEMINI_MODEL="gemini-4-hydrogen"
 uv run --extra gemini python examples/gemini_interactions.py
 ```
 
-[`examples/gemini_interactions.py`](../examples/gemini_interactions.py) usa la Gemini Interactions API, deriva le dichiarazioni dagli schemi MCP e rimanda i function result al modello dal client. Il codice esegue gli strumenti dopo la conferma merchant.
+[`examples/gemini_interactions.py`](examples/gemini_interactions.py) usa la Gemini Interactions API, deriva le dichiarazioni dagli schemi MCP e rimanda i function result al modello dal client. Il codice esegue gli strumenti dopo la conferma merchant.
 
 ## Anthropic
 
@@ -63,7 +63,7 @@ export ANTHROPIC_MODEL="claude-sonnet-5"
 uv run --extra anthropic python examples/anthropic_messages.py
 ```
 
-[`examples/anthropic_messages.py`](../examples/anthropic_messages.py) converte gli schemi in `input_schema`, elabora i blocchi `tool_use` e restituisce `tool_result` dopo l'approvazione.
+[`examples/anthropic_messages.py`](examples/anthropic_messages.py) converte gli schemi in `input_schema`, elabora i blocchi `tool_use` e restituisce `tool_result` dopo l'approvazione.
 
 ## Ollama locale
 
@@ -75,11 +75,11 @@ export OLLAMA_MODEL="qwen3"
 uv run python examples/ollama_mcp.py
 ```
 
-[`examples/ollama_mcp.py`](../examples/ollama_mcp.py) interroga il runtime Ollama raggiungibile dal client merchant. Per un modello su un'altra macchina, impostare `OLLAMA_URL` all'indirizzo di quell'istanza. I segreti gateway non vengono mai inviati a Ollama.
+[`examples/ollama_mcp.py`](examples/ollama_mcp.py) interroga il runtime Ollama raggiungibile dal client merchant. Per un modello su un'altra macchina, impostare `OLLAMA_URL` all'indirizzo di quell'istanza. I segreti gateway non vengono mai inviati a Ollama.
 
 ## Snippet Python per i client LLM
 
-Questi estratti mostrano il ciclo essenziale. Usano `examples/common.py` per leggere le credenziali dal terminale, scoprire gli strumenti MCP e approvare le mutazioni. Il codice completo ed eseguibile, con import, limiti di iterazione e gestione dei risultati, è in [`examples/`](../examples/).
+Questi estratti mostrano il ciclo essenziale. Usano `examples/common.py` per leggere le credenziali dal terminale, scoprire gli strumenti MCP e approvare le mutazioni. Il codice completo ed eseguibile, con import, limiti di iterazione e gestione dei risultati, è in [`examples/`](examples/).
 
 In comune ai quattro esempi:
 
@@ -190,7 +190,7 @@ In ogni caso è il codice merchant a chiamare MCP dopo la conferma. La chiave Ne
 
 ## Trasporto MCP personalizzato
 
-Usare [`mcp_runtime.py`](../mcp_runtime.py) per mantenere la stessa separazione in una propria app:
+Usare [`mcp_runtime.py`](mcp_runtime.py) per mantenere la stessa separazione in una propria app:
 
 ```python
 from mcp_runtime import ClientCredentials, call_mcp_tool

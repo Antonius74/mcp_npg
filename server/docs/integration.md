@@ -82,4 +82,4 @@ REST read:
 {"environment":"test","method":"GET","path":"/orders/ORDER1001"}
 ```
 
-Per esempi completi nei quattro provider e codice client eseguibile, vedere [`../../client/docs/llm-clients.md`](../../client/docs/llm-clients.md).
+Per esempi completi nei quattro provider e codice client eseguibile, vedere [`../../client/python-examples.md`](../../client/python-examples.md).
