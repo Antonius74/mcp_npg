@@ -78,7 +78,7 @@ uv sync
 uv run streamlit run app.py --server.address 127.0.0.1 --server.port 8081
 ```
 
-Apri [http://127.0.0.1:8081](http://127.0.0.1:8081). Inserisci endpoint MCP, token MCP, chiave Nexi e ambiente nei campi client; la UI rileva i modelli Ollama dall'istanza configurata. Le operazioni che modificano lo stato richiedono approvazione nella UI. I tool PCI e gli addebiti su contratto non vengono esposti dalla console LLM.
+Apri [http://127.0.0.1:8081](http://127.0.0.1:8081). Inserisci endpoint MCP, token MCP, chiave Nexi e ambiente nei campi client; la UI rileva i modelli Ollama dall'istanza configurata. Le operazioni che modificano lo stato richiedono approvazione nella UI. I tool PCI raw e gli addebiti su contratto non vengono esposti a Ollama.
 
 ## Collega un client MCP
 
@@ -149,7 +149,9 @@ Le chiavi Nexi non sono variabili di configurazione server. Sono inserite nel cl
 
 ## Console client E2E con Ollama
 
-La console Streamlit riproduce il flusso merchant end-to-end: scelta ambiente Collaudo/Produzione e modalità REST o Legacy, inserimento credenziali, scelta del modello presente nell'istanza Ollama indicata, invio di una richiesta in linguaggio naturale, chiamate al server MCP e visualizzazione delle risposte. Le credenziali restano nel client. Ogni operazione mutativa mostra nome, argomenti e ambiente e richiede approvazione esplicita. Gli strumenti con PAN/CVV e gli addebiti su carta memorizzata non sono esposti al modello.
+La console Streamlit riproduce il flusso merchant end-to-end: scelta ambiente e flusso S2S test, REST o Legacy, inserimento credenziali, selezione del modello Ollama, richiesta in linguaggio naturale e visualizzazione delle risposte MCP. In modalità S2S, Ollama può proporre solo i campi ordine; PAN e CVV si inseriscono nei campi dedicati del client, non entrano nei prompt o negli argomenti visibili al modello e vengono aggiunti alla chiamata MCP solo dopo approvazione esplicita. Il risultato può includere il collegamento 3DS, mostrato solo al merchant; il client chiama `npg_s2s_pay` con un pulsante separato dopo il ritorno del browser.
+
+La modalità S2S della console è solo per Collaudo. Per usarla, abilita `NPG_ENABLE_PCI_TOOLS=true` su un server sandbox dedicato e riavvialo. Il flag espone i tool raw a tutti i client MCP autenticati, quindi proteggi l'endpoint con token e accesso di rete ristretto; non collegare direttamente provider LLM a quel server. Per produzione Nexi richiede SAQ D e abilitazione del terminale.
 
 Avvia il server MCP separatamente, poi esegui la console sulla macchina che raggiunge Ollama:
 
@@ -497,7 +499,7 @@ La chiave Nexi si inserisce nell'app merchant, nella CLI o nella UI di test. Il 
 
 ### Strumenti PCI e legacy
 
-`NPG_ENABLE_PCI_TOOLS=true` aggiunge `npg_s2s_init` e `npg_s2s_pay` al catalogo MCP. Il server inoltra i dati carta ricevuti da quel client al gateway. Questo flag deve restare disattivato su endpoint LLM-facing e per client non inclusi nello scope PCI. Nexi richiede PCI DSS SAQ D per l'uso S2S in produzione; l'esposizione e l'ambiente devono essere approvati dal responsabile PCI del merchant.
+`NPG_ENABLE_PCI_TOOLS=true` aggiunge `npg_s2s_init` e `npg_s2s_pay` al catalogo MCP. Il server inoltra i dati carta ricevuti dal client al gateway. La console inclusa in modalità S2S test espone a Ollama soltanto uno schema ridotto senza PAN/CVV e inietta i campi carta dal client dopo approvazione. Il server, però, rende i tool raw disponibili a ogni client MCP autenticato: abilita il flag solo su un endpoint sandbox dedicato, con token e rete limitati ai client fidati, e non consentire connessioni dirette dei provider LLM. Nexi richiede PCI DSS SAQ D per l'uso S2S in produzione; l'esposizione e l'ambiente devono essere approvati dal responsabile PCI del merchant.
 
 `NPG_ENABLE_LEGACY_CONTRACT_CHARGES=true` espone l'addebito di un contratto memorizzato. Abilitalo solo per applicazioni merchant controllate che abbiano già verificato consenso, titolarità e autorizzazione alla transazione. La UI LLM inclusa non propone questi strumenti.
 
@@ -520,13 +522,23 @@ Default: bind su `127.0.0.1:8082`, endpoint MCP `/mcp`. Per eseguire dietro un r
 
 ### Docker
 
+Il container ascolta sulla porta `8082` e l'immagine non contiene segreti. Prepara il token MCP nel file locale `.env`; non inserire la API key Nexi sul server, perché il client la invia nell'header per ogni richiesta.
+
 ```bash
 cd server
-docker build -t mcp-npg .
-docker run --rm --name mcp-npg --env-file .env -p 127.0.0.1:8082:8082 mcp-npg
+cp env.example .env
+# Imposta NPG_MCP_AUTH_TOKEN in .env (genera un valore con: python -c 'import secrets; print(secrets.token_urlsafe(48))')
+docker build -t mcp-npg:latest .
+docker run --rm --name mcp-npg \
+  --env-file .env \
+  -e NPG_MCP_HOST=0.0.0.0 \
+  -p 127.0.0.1:8082:8082 \
+  mcp-npg:latest
 ```
 
-Il container non richiede credenziali Nexi. Non montare API key gateway nell'immagine o nell'ambiente del servizio.
+`NPG_MCP_HOST=0.0.0.0` è necessario all'interno del container; la pubblicazione Docker è comunque legata a `127.0.0.1` sull'host. Verifica l'avvio con `curl http://127.0.0.1:8082/healthz`. Per un deployment remoto, esponi la porta solo tramite rete privata e reverse proxy HTTPS con controlli d'accesso. Il file [server/.dockerignore](server/.dockerignore) esclude `.env`, ambienti virtuali e file di test dal contesto di build.
+
+Per la console S2S di Collaudo, imposta `NPG_ENABLE_PCI_TOOLS=true` nel `.env` solo su un server sandbox isolato: i tool raw diventano invocabili da ogni client MCP autenticato. Non abilitarli su un endpoint LLM condiviso o accessibile a client non PCI.
 
 ### Client merchant e UI locale
 
