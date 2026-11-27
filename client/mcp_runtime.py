@@ -82,6 +82,8 @@ READ_ONLY_TOOLS = {
 NEVER_EXPOSE_TO_LLM = {
     "npg_s2s_init",
     "npg_s2s_pay",
+    "npg_ap2_s2s_init",
+    "npg_ap2_s2s_pay",
     "npg_legacy_contract_payment",
 }
 

@@ -19,6 +19,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 from .auth import current_gateway_credentials
+from .ap2_authorization import ap2_required, register_ap2_tools
 
 REST_BASES = {
     "test": "https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v1",
@@ -122,6 +123,8 @@ async def _rest(
     method = method.upper()
     if method not in {"GET", "POST", "PATCH", "DELETE"}:
         raise ValueError("method must be GET, POST, PATCH or DELETE")
+    if ap2_required() and method != "GET":
+        raise ValueError("AP2 is required for gateway mutations; use the AP2 authorization flow")
     if body and _contains_card_data(body):
         raise ValueError("cardholder data is not accepted; use Nexi-hosted card collection")
     headers = {
@@ -334,7 +337,7 @@ def register_npg_gateway_tools(mcp: FastMCP) -> None:
             idempotency_key=idempotency_key or str(uuid.uuid4()),
         )
 
-    if os.getenv("NPG_ENABLE_PCI_TOOLS", "false").lower() == "true":
+    if os.getenv("NPG_ENABLE_PCI_TOOLS", "false").lower() == "true" and not ap2_required():
         @mcp.tool()
         async def npg_s2s_init(
             environment: str,
@@ -418,6 +421,8 @@ def register_npg_gateway_tools(mcp: FastMCP) -> None:
         notification_url: str | None = None,
     ) -> Any:
         """Prepare a signed legacy Simple Payment browser form; does not charge by itself."""
+        if ap2_required():
+            raise ValueError("AP2 is required for gateway mutations; legacy checkout is disabled")
         if environment not in LEGACY_CHECKOUT:
             raise ValueError("environment must be 'test' or 'production'")
         if not re.fullmatch(r"[A-Za-z0-9]{2,30}", transaction_code):
@@ -462,6 +467,8 @@ def register_npg_gateway_tools(mcp: FastMCP) -> None:
             raise ValueError("environment must be 'test' or 'production'")
         if operation not in {"capture", "void_or_refund", "order_details", "list_orders"}:
             raise ValueError("unsupported legacy backoffice operation")
+        if ap2_required() and operation in {"capture", "void_or_refund"}:
+            raise ValueError("AP2 is required for gateway mutations; use the AP2 authorization flow")
         terminal, alias, mac_key = _legacy_credentials()
         stamp = str(int(time.time() * 1000))
         if operation in {"capture", "void_or_refund"}:
@@ -517,6 +524,8 @@ def register_npg_gateway_tools(mcp: FastMCP) -> None:
             group_code: str,
         ) -> Any:
             """Charge a previously registered stored-card contract through the legacy recurring API."""
+            if ap2_required():
+                raise ValueError("AP2 is required for gateway mutations; legacy contract charges are disabled")
             if environment not in LEGACY_RECURRING:
                 raise ValueError("environment must be 'test' or 'production'")
             terminal, alias, mac_key = _legacy_credentials()
@@ -569,3 +578,5 @@ def register_npg_gateway_tools(mcp: FastMCP) -> None:
             f"data={data}orario={orario}codAut={cod_aut}"
         )
         return {"mac": _mac(raw, mac_key)}
+
+    register_ap2_tools(mcp)

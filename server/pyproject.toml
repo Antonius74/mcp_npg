@@ -3,13 +3,15 @@ name = "npg-mcp-server"
 version = "0.2.0"
 description = "NPG/XPay MCP server; receives gateway credentials per client request"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
+    "ap2 @ git+https://github.com/google-agentic-commerce/AP2.git@b4587ac1d055888a73b4b21750973cffba961793",
     "mcp>=1.24,<2",
     "httpx>=0.28.1",
     "python-dotenv>=1.2.2",
     "uvicorn>=0.52.1",
     "starlette>=1.4.1",
+    "PyJWT[crypto]>=2.10.1",
 ]
 
 [project.scripts]
@@ -18,7 +20,7 @@ npg-mcp-server = "npg_mcp_server.__main__:main"
 [dependency-groups]
 # Development and static-analysis tools.
 dev = [
-    "pytest>=9.0.3",
+    "pytest>=9.0.2",
     "ruff>=0.14.1,<0.15",
 ]
 
@@ -29,3 +31,6 @@ default = true
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true

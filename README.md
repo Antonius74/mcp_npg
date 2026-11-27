@@ -36,6 +36,9 @@ Il server pubblica strumenti MCP per API REST v1 NPG/XPay, pagamenti ospitati, P
 | `npg_legacy_notification_mac` | Notifiche legacy | Calcola il MAC atteso per la verifica |
 | `npg_s2s_init`, `npg_s2s_pay` | SVS Server-to-Server v2 | Inizializza e completa un flusso S2S; opt-in PCI |
 | `npg_legacy_contract_payment` | Addebito contratto legacy | Addebita una carta memorizzata; opt-in |
+| `npg_ap2_create_challenge` | AP2 v0.2 | Verifica Checkout JWT firmato dal merchant e crea challenge audience/nonce monouso |
+| `npg_ap2_authorize_payment` | AP2 v0.2 | Verifica Checkout/Payment Mandate, catene delegate, vincoli e replay; produce ricevute firmate |
+| `npg_ap2_s2s_init`, `npg_ap2_s2s_pay` | AP2 + Nexi S2S | Flusso carta legato all'autorizzazione AP2; opt-in PCI |
 
 Gli strumenti S2S e l'addebito su contratto sono esclusi per default. Vedi [riferimento strumenti](#riferimento-dettagliato-strumenti-e-integrazione-merchant) per i dettagli e [sicurezza](#sicurezza-e-credenziali) per i limiti di esposizione.
 
@@ -49,7 +52,7 @@ La modalità `Legacy · terminali esistenti` riguarda protocolli distinti delle 
 
 ## Requisiti
 
-- Python 3.10 o superiore e [uv](https://docs.astral.sh/uv/) per installare e avviare i pacchetti.
+- Python 3.11 o superiore e [uv](https://docs.astral.sh/uv/) per il server (SDK AP2); Python 3.10 o superiore per i client merchant.
 - Docker opzionale per eseguire il server in container.
 - Credenziali Nexi test per provare le operazioni gateway; le credenziali sono inserite dal client.
 - Ollama e un modello locale sono opzionali e servono solo per la console di test inclusa.
@@ -110,10 +113,11 @@ I test server sono eseguibili da `server/`:
 
 ```bash
 cd server
-uv run python -m unittest discover -s tests -v
+uv run pytest -q
+uv run ruff check src tests
 ```
 
-I test S2S usano transport HTTP simulato e dati sintetici. Verificano costruzione delle richieste, autenticazione MCP, validazione e redazione senza inviare transazioni al gateway Nexi. Per il setup e i limiti dei test vedi [server README](server/README.md).
+I test AP2 usano chiavi sintetiche per Checkout JWT, mandate dirette e catene delegate, rifiuto importi non corrispondenti, challenge one-shot, ricevute firmate e ciclo Nexi S2S simulato. Non inviano transazioni reali a Nexi; per una prova gateway servono credenziali e sandbox merchant abilitati. Vedi [server README](server/README.md).
 
 ## Configurazione
 
@@ -124,10 +128,132 @@ I test S2S usano transport HTTP simulato e dati sintetici. Verificano costruzion
 | `NPG_MCP_AUTH_TOKEN` | Server | Token bearer obbligatorio per autenticare il client all'endpoint MCP; non è una credenziale Nexi |
 | `NPG_ENABLE_PCI_TOOLS` | Server | Abilita S2S PAN/CVV; default `false` |
 | `NPG_ENABLE_LEGACY_CONTRACT_CHARGES` | Server | Abilita addebito contratto; default `false` |
+| `NPG_ENABLE_AP2_TOOLS` | Server | Pubblica gli strumenti AP2; default `false` |
+| `NPG_AP2_REQUIRED` | Server | Blocca le mutazioni non AP2; default `false` |
+| `NPG_AP2_AUDIENCE`, `NPG_AP2_MERCHANT_ID` | Server | Identità MCP e merchant verificate nel flusso AP2 |
+| `NPG_AP2_MERCHANT_ISSUER`, `NPG_AP2_PROCESSOR_ISSUER` | Server | Issuer checkout atteso e issuer delle ricevute |
+| `NPG_AP2_MERCHANT_CHECKOUT_KEYS_JSON` | Server | Chiavi pubbliche ES256 del Checkout JWT per `kid` |
+| `NPG_AP2_TRUSTED_MANDATE_ISSUER_KEYS_JSON` | Server | Trust store JWK pubblico delle radici mandate per `kid` |
+| `NPG_AP2_RECEIPT_PRIVATE_KEY_FILE`, `NPG_AP2_RECEIPT_KID` | Server | Secret ES256 P-256 e `kid` per ricevute firmate |
+| `NPG_AP2_DATABASE_PATH` | Server | SQLite persistente per challenge, replay e stato S2S; default `/data/ap2.sqlite3` |
 | `NPG_MCP_URL` | Client | Endpoint MCP usato dalla CLI e dagli esempi |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | Client | Istanza e modello Ollama per UI/esempio |
 
 Le chiavi Nexi non sono variabili di configurazione server. Sono inserite nel client e passate per richiesta. Vedi [configurazione dettagliata e sicurezza](#sicurezza-e-credenziali).
+
+## Integrazione AP2 per agenti ecommerce
+
+Il server implementa la verifica Merchant e parte del flusso Merchant Payment Processor di [AP2 v0.2](https://github.com/google-agentic-commerce/AP2/blob/main/docs/ap2/specification.md), usando l'SDK Python ufficiale fissato alla release. Verifica Checkout JWT merchant e Checkout/Payment Mandate dirette o in catena autonoma, firma, tipo, scadenza, vincoli, binding al checkout e replay; emette Checkout e Payment Receipt firmate. AP2 non definisce catalogo, ricerca prodotti o checkout: il merchant deve esporre una sessione checkout, qui rappresentata dal checkout UCP firmato. Integrare anche il protocollo commerce scelto, per esempio [UCP](https://ucp.dev/).
+
+### Ruoli e responsabilità
+
+| Ruolo | Responsabilità |
+|---|---|
+| Merchant / backend checkout | Crea checkout UCP finale, verifica prezzo e disponibilità, firma il Checkout JWT ES256 e associa ordine, challenge e credenziale. |
+| Shopping Agent | Presenta Checkout e Payment Mandate all'audience corretta; nelle deleghe usa la chiave agente e audience/nonce ricevuti. |
+| Trusted Surface / utente | Mostra merchant, articoli, importo e metodo; raccoglie consenso prima di emettere la mandate o delegare. mcp_npg non sostituisce questa UX. |
+| Credential Provider / issuer | Emette o custodisce la credenziale, pubblica/ruota le chiavi mandate e applica le proprie policy. Non è implementato qui. |
+| mcp_npg | Verifica Checkout JWT, mandate e vincoli, impedisce riuso, emette ricevute e orchestra NPG S2S dopo l'autorizzazione. |
+| Nexi NPG/XPay | Elabora il pagamento e l'eventuale autenticazione 3DS secondo il contratto merchant. |
+
+`payment_instrument_id` deve provenire dalla sessione merchant fidata. Il server lo confronta con l'identificativo nella Payment Mandate; il merchant deve anche mappare quell'ID alla credenziale effettiva del CP. La mandate AP2 non è una credenziale Nexi, non produce una API key e non trasforma un token CP in un token NPG. Il merchant deve implementare e verificare questa mappatura con CP/Nexi prima della produzione.
+
+### Requisiti d'integrazione
+
+1. Server HTTPS raggiungibile da merchant e agent, autenticazione MCP `NPG_MCP_AUTH_TOKEN`, rate limit, log senza payload sensibili e volume `/data` persistente.
+2. Checkout JWT firmato dal backend merchant con ES256/P-256 e claim `kid`, `iss`, `aud`, `iat`, `exp`, `jti`, più l'estensione merchant `npg_order_id` firmata. Il checkout UCP deve essere valido e in stato `ready_for_complete`; merchant, totale, valuta e l'`order_id` MCP devono corrispondere all'estensione firmata.
+3. Trust store verificato fuori banda per chiavi pubbliche ES256. Distribuire solo JWK pubbliche, configurare `issuer` per le chiavi mandate quando il claim JWT `iss` è presente, e predisporre rotazione/revoca senza interrompere le transazioni in corso.
+4. Chiave privata ES256 P-256 del processor, montata come secret non versionato; distribuire la chiave pubblica e `kid` ai sistemi che verificano le ricevute.
+5. Database SQLite persistente per challenge e anti-replay. Non condividere il file fra host non coordinati; per repliche multiple usare archivio transazionale condiviso con lock atomici.
+6. Per `npg_ap2_s2s_init`, abilitare `NPG_ENABLE_PCI_TOOLS=true` e passare l'API key Nexi solo dal backend fidato. PAN/CVV attraversano perimetro PCI: non collegare questi tool a LLM o agent autonomi. Produzione richiede verifica PCI DSS/SAQ D, abilitazione Nexi e disegno credenziale approvato dal CP.
+
+Esempi della forma dei trust store; sostituire le coordinate fittizie con chiavi pubbliche reali:
+
+```json
+{"merchant-checkout-2026":{"kty":"EC","crv":"P-256","x":"<base64url-x>","y":"<base64url-y>"}}
+```
+
+```json
+{"issuer-key-2026":{"issuer":"https://issuer.example","jwk":{"kty":"EC","crv":"P-256","x":"<base64url-x>","y":"<base64url-y>"}}}
+```
+
+Il primo oggetto configura `NPG_AP2_MERCHANT_CHECKOUT_KEYS_JSON`; il secondo `NPG_AP2_TRUSTED_MANDATE_ISSUER_KEYS_JSON`. `issuer` per le mandate è opzionale, ma se impostato deve coincidere col claim `iss` della chiave radice. Una `kid` sconosciuta viene rifiutata. Non usare discovery non autenticata come trust root.
+
+Impostare i seguenti parametri tramite secret manager o env file escluso da Git:
+
+```dotenv
+NPG_ENABLE_AP2_TOOLS=true
+NPG_AP2_REQUIRED=true
+NPG_AP2_AUDIENCE=https://merchant.example/mcp-npg
+NPG_AP2_MERCHANT_ID=merchant-123
+NPG_AP2_MERCHANT_ISSUER=https://merchant.example
+NPG_AP2_PROCESSOR_ISSUER=https://processor.example
+NPG_AP2_RECEIPT_KID=processor-receipt-2026
+NPG_AP2_RECEIPT_PRIVATE_KEY_FILE=/run/secrets/ap2-receipt-private.pem
+NPG_AP2_MERCHANT_CHECKOUT_KEYS_JSON='{"merchant-checkout-2026":{"kty":"EC","crv":"P-256","x":"...","y":"..."}}'
+NPG_AP2_TRUSTED_MANDATE_ISSUER_KEYS_JSON='{"issuer-key-2026":{"issuer":"https://issuer.example","jwk":{"kty":"EC","crv":"P-256","x":"...","y":"..."}}}'
+NPG_AP2_DATABASE_PATH=/data/ap2.sqlite3
+```
+
+Montare il secret della chiave privata in sola lettura; non copiarlo nell'immagine. `NPG_AP2_REQUIRED=true` rifiuta mutazioni REST generiche, HPP/Build/Pay-by-Link e flussi legacy checkout/capture/refund. Le operazioni di lettura restano disponibili.
+
+### Sequenza MCP dal backend merchant
+
+1. Il backend crea e firma il checkout finale, includendo `npg_order_id` nell'header/claims del Checkout JWT: l'LLM non deve inventare prezzi, merchant, stato del checkout o ID Nexi.
+2. Il backend chiama `npg_ap2_create_challenge` con Checkout JWT, ID ordine, ID strumento pagamento dalla sessione fidata e ambiente `test`/`production`. Ottiene challenge monouso, audience, nonce e scadenza di 5 minuti.
+3. Wallet/Shopping Agent raccoglie consenso ed emette o presenta le mandate AP2 v0.2. Per deleghe autonome vincola la presentazione a audience e nonce; il server valuta le open mandate sul checkout/pagamento finale.
+4. Dopo il consenso, il client chiama `npg_ap2_authorize_payment` con challenge, lo stesso Checkout JWT, Checkout Mandate e Payment Mandate. Verifica `status == "authorized"` e conserva le ricevute firmate.
+5. Il backend mappa l'instrument ID alla credenziale CP. Solo se il flusso S2S PCI è autorizzato, chiama `npg_ap2_s2s_init` da codice backend fidato. Il tool restituisce `operation_id`, `three_ds_auth_url` e, quando Nexi la fornisce, `three_ds_auth_request`: il merchant deve completare nel browser il redirect/form e la callback secondo la [documentazione S2S Nexi](https://developer.nexi.it/en/api/post-v2-svs-order-init), verificare il ritorno e solo allora invocare `npg_ap2_s2s_pay`. Il repository non ospita la callback merchant. Conservare la Payment Receipt finale.
+
+Esempio delle chiamate MCP dal client Python incluso in [`client/mcp_runtime.py`](client/mcp_runtime.py):
+
+```python
+from mcp_runtime import ClientCredentials, call_mcp_tool
+
+merchant = ClientCredentials(
+    mcp_url="https://mcp.merchant.example/mcp",
+    mcp_auth_token=token_mcp,
+    gateway_api_key=api_key_nexi,  # solo backend/client, mai nel prompt
+    environment="test",
+)
+challenge_result = await call_mcp_tool(merchant, "npg_ap2_create_challenge", {
+    "checkout_jwt": checkout_jwt_firmato,
+    "order_id": "ORDER-123",
+    "payment_instrument_id": "wallet-token-abc",
+    "environment": "test",
+})
+# `call_mcp_tool` restituisce `CallToolResult`; leggere structuredContent.
+challenge = challenge_result.structuredContent
+# Consegnare challenge audience/nonce all'agent o wallet tramite canale fidato.
+authorization_result = await call_mcp_tool(merchant, "npg_ap2_authorize_payment", {
+    "challenge_id": challenge["challenge_id"],
+    "checkout_jwt": checkout_jwt_firmato,
+    "checkout_mandate": checkout_mandate_sd_jwt,
+    "payment_mandate": payment_mandate_sd_jwt,
+})
+authorization = authorization_result.structuredContent
+assert authorization["status"] == "authorized", authorization
+```
+
+Il client SDK MCP può avvolgere il risultato tool in `CallToolResult`; estrarre il contenuto strutturato/testuale secondo la versione SDK prima dell'assert. I client inclusi escludono `npg_ap2_s2s_init` e `npg_ap2_s2s_pay` dal catalogo LLM. Se possibile, passare le mandate direttamente dal wallet al backend invece di inserirle nel contesto LLM.
+
+Il wallet Python usa l'SDK AP2 ufficiale, fissato allo stesso commit del server (`MandateClient`, `CheckoutMandate`, `PaymentMandate` e modelli `Open*`). In un ambiente wallet isolato installarlo con `pip install "ap2 @ git+https://github.com/google-agentic-commerce/AP2.git@b4587ac1d055888a73b4b21750973cffba961793"`. Conserva le chiavi private solo lato utente/agente. Esempio di presentazione con delega:
+
+```python
+from ap2.sdk.mandate import MandateClient
+
+agent_presentation = MandateClient().present(
+    holder_key=chiave_privata_agente,
+    mandate_token=open_mandate_firmata,
+    payloads=[mandate_closed_ap2],
+    aud=challenge["audience"],
+    nonce=challenge["nonce"],
+)
+```
+
+Per mandate diretta, l'issuer firma la mandate chiusa e il merchant configura la sua chiave fidata. Per delega autonoma, la catena deve risalire a una radice fidata, vincolare l'agente e contenere audience/nonce challenge. Riferimenti: [agent authorization](https://github.com/google-agentic-commerce/AP2/blob/main/docs/ap2/agent_authorization.md), [flussi AP2](https://ap2-protocol.org/ap2/flows/), [sicurezza](https://ap2-protocol.org/ap2/security_and_privacy_considerations/) e [SDK Python](https://github.com/google-agentic-commerce/AP2/blob/main/code/sdk/python/ap2/sdk/README.md).
+
+**Limite dell'integrazione:** questo repository non implementa Credential Provider, emissione di credenziali tokenizzate, checkout UCP, Trusted Surface/consenso né il form/callback 3DS del merchant. L'adapter Nexi effettua `/v2/svs/order/init`, restituisce le informazioni per il passaggio 3DS e chiama `/v2/svs/operation/{id}/pay`; il flusso AP2 imposta capture `IMPLICIT` e rifiuta capture `EXPLICIT` (capture differita non è implementata). Nexi distingue `AUTHORIZED` (solo autorizzato) da `EXECUTED` (pagamento confermato); l'adapter emette Payment Receipt `Success` solo su `EXECUTED`. Un risultato `AUTHORIZED` richiede riconciliazione del merchant e non viene presentato come pagamento completato. L'invio carta S2S è una modalità PCI tecnica, non sostituisce l'integrazione CP consigliata per agenti. Non abilitare tool PAN/CVV su un server raggiungibile da LLM. Nexi richiede SAQ D per la produzione S2S; in area test si può provare senza certificazione, secondo [guida Nexi S2S](https://developer.nexi.it/en/modalita-di-integrazione/server-to-server).
 
 ## Guide operative
 
@@ -532,11 +658,14 @@ docker build -t mcp-npg:latest .
 docker run --rm --name mcp-npg \
   --env-file .env \
   -e NPG_MCP_HOST=0.0.0.0 \
+  -v mcp-npg-ap2:/data \
   -p 127.0.0.1:8082:8082 \
   mcp-npg:latest
 ```
 
-`NPG_MCP_HOST=0.0.0.0` è necessario all'interno del container; la pubblicazione Docker è comunque legata a `127.0.0.1` sull'host. Verifica l'avvio con `curl http://127.0.0.1:8082/healthz`. Per un deployment remoto, esponi la porta solo tramite rete privata e reverse proxy HTTPS con controlli d'accesso. Il file [server/.dockerignore](server/.dockerignore) esclude `.env`, ambienti virtuali e file di test dal contesto di build.
+`NPG_MCP_HOST=0.0.0.0` è necessario all'interno del container; la pubblicazione Docker è comunque legata a `127.0.0.1` sull'host. Il volume nominato `/data` conserva il database AP2 fra i riavvii. Monta la chiave privata AP2 come secret read-only separato quando abiliti AP2. Verifica l'avvio con `curl http://127.0.0.1:8082/healthz`. Per un deployment remoto, esponi la porta solo tramite rete privata e reverse proxy HTTPS con controlli d'accesso. Il file [server/.dockerignore](server/.dockerignore) esclude `.env`, ambienti virtuali e file di test dal contesto di build.
+
+Per abilitare AP2 in Docker, monta il file secret al percorso configurato in `NPG_AP2_RECEIPT_PRIVATE_KEY_FILE`; assicurati che l'utente non root `merchant` possa leggerlo. Per esempio, aggiungi al `docker run` il mount read-only `--mount type=bind,src=/percorso/protetto/ap2-receipt-private.pem,dst=/run/secrets/ap2-receipt-private.pem,readonly` e configura il trust store in un secret manager.
 
 Per la console S2S di Collaudo, imposta `NPG_ENABLE_PCI_TOOLS=true` nel `.env` solo su un server sandbox isolato: i tool raw diventano invocabili da ogni client MCP autenticato. Non abilitarli su un endpoint LLM condiviso o accessibile a client non PCI.
 
