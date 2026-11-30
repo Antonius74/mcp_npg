@@ -307,7 +307,9 @@ def ucp_request(
 
 def _make_checkout_jwt(ucp_checkout: dict) -> tuple[str, Checkout, str]:
     checkout = Checkout.model_validate(ucp_checkout)
-    order_id = f"FLIGHT{uuid.uuid4().hex[:18].upper()}"
+    # Nexi permits 27 characters but strongly recommends <=18 for circuit
+    # compatibility. Keep a short stable prefix and a 16-hex unique suffix.
+    order_id = f"FL{uuid.uuid4().hex[:16].upper()}"
     now = int(time.time())
     claims = {
         **checkout.model_dump(mode="json"),
