@@ -14,9 +14,18 @@ openai = ["openai>=1.60"]
 gemini = ["google-genai>=1.0"]
 anthropic = ["anthropic>=0.45"]
 all = ["openai>=1.60", "google-genai>=1.0", "anthropic>=0.45"]
+flight-demo = [
+    "starlette>=0.45",
+    "uvicorn>=0.34",
+    "ap2 @ git+https://github.com/google-agentic-commerce/AP2.git@b4587ac1d055888a73b4b21750973cffba961793 ; python_version >= '3.11'",
+]
 
 [project.scripts]
 npg-mcp-client = "mcp_client:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
 
 [tool.setuptools]
 py-modules = ["mcp_runtime", "mcp_client"]

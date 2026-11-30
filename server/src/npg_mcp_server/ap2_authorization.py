@@ -505,8 +505,8 @@ def create_checkout_challenge(
 ) -> dict[str, Any]:
     """Verify a merchant checkout and issue a one-time AP2 nonce challenge."""
     config = load_ap2_config()
-    if environment not in {"test", "production"}:
-        raise AP2Error("environment must be 'test' or 'production'")
+    if environment not in {"test", "staging", "production"}:
+        raise AP2Error("environment must be 'test', 'staging', or 'production'")
     if not isinstance(order_id, str) or not SAFE_ORDER_ID.fullmatch(order_id):
         raise AP2Error("order_id must be 1-27 safe identifier characters")
     if not isinstance(payment_instrument_id, str) or not payment_instrument_id or len(payment_instrument_id) > 256:
@@ -712,7 +712,7 @@ def authorize_checkout_and_payment(
 
 def _card_payload(pan: str, expiry_date: str, cvv: str) -> dict[str, Any]:
     if not re.fullmatch(r"[0-9]{12,19}", pan) or not re.fullmatch(r"[0-9]{4,5}", expiry_date):
-        raise AP2Error("invalid sandbox card number or expiry format")
+        raise AP2Error("invalid test card number or expiry format")
     if cvv and not re.fullmatch(r"[0-9]{3,4}", cvv):
         raise AP2Error("cvv must contain 3 or 4 digits")
     card: dict[str, Any] = {"pan": pan, "expiryDate": expiry_date}
@@ -777,10 +777,11 @@ async def initiate_authorized_s2s(
         environment = row["environment"]
         bases = {
             "test": "https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
+            "staging": "https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
             "production": "https://xpay.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
         }
         if environment not in bases:
-            raise AP2Error("NPG_AP2_ENVIRONMENT must be test or production")
+            raise AP2Error("NPG_AP2_ENVIRONMENT must be test, staging, or production")
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             response = await client.post(
                 f"{bases[environment]}/order/init",
@@ -791,6 +792,17 @@ async def initiate_authorized_s2s(
             result = response.json()
         except ValueError:
             result = {"responseText": response.text[:2000]}
+        if response.status_code == 401:
+            raise AP2Error(
+                "NPG rejected S2S initialization (401 Unauthorized): verify that X-Api-Key "
+                "is a Nexi test/staging API key for this merchant/terminal and is enabled for "
+                "the selected test environment. This is separate from the MCP bearer token."
+            )
+        if response.status_code == 403:
+            raise AP2Error(
+                "NPG rejected S2S initialization (403 Forbidden): the test/staging key or "
+                "merchant terminal may not be enabled for this S2S operation."
+            )
         if response.status_code >= 400:
             raise AP2Error(f"NPG rejected S2S initialization ({response.status_code})")
         operation = result.get("operation", result) if isinstance(result, dict) else {}
@@ -871,10 +883,11 @@ async def complete_authorized_s2s(authorization_id: str) -> dict[str, Any]:
         environment = row["environment"]
         bases = {
             "test": "https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
+            "staging": "https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
             "production": "https://xpay.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
         }
         if environment not in bases:
-            raise AP2Error("NPG_AP2_ENVIRONMENT must be test or production")
+            raise AP2Error("NPG_AP2_ENVIRONMENT must be test, staging, or production")
         headers = {
             "X-Api-Key": api_key,
             "Correlation-Id": str(uuid.uuid4()),

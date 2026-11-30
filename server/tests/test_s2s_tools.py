@@ -127,6 +127,34 @@ class S2SToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(args[0].startswith("https://xpay.nexigroup.com/"))
         self.assertNotIn("cvv", kwargs["json"]["card"])
 
+    async def test_s2s_init_uses_staging_endpoint(self):
+        await self.invoke("npg_s2s_init", {
+            "environment": "staging",
+            "order_id": "ORD-STAGE-1",
+            "amount": "100",
+            "currency": "EUR",
+            "pan": "123456789012",
+            "expiry_date": "1229",
+            "cvv": "123",
+        })
+        args, _kwargs = FakeAsyncClient.calls[0]
+        self.assertEqual(
+            args[0],
+            "https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs/order/init",
+        )
+
+    async def test_rest_call_uses_nexi_staging_v1_base(self):
+        await self.invoke("npg_rest_call", {
+            "environment": "staging",
+            "method": "GET",
+            "path": "/orders/ORD-STAGE-1",
+        })
+        args, _kwargs = FakeAsyncClient.calls[0]
+        self.assertEqual(
+            args[1],
+            "https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v1/orders/ORD-STAGE-1",
+        )
+
     async def test_s2s_pay_uses_operation_endpoint_and_idempotency_key(self):
         await self.invoke("npg_s2s_pay", {
             "environment": "test",

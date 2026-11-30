@@ -23,10 +23,12 @@ from .ap2_authorization import ap2_required, register_ap2_tools
 
 REST_BASES = {
     "test": "https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v1",
+    "staging": "https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v1",
     "production": "https://xpay.nexigroup.com/api/phoenix-0.0/psp/api/v1",
 }
 SVS_BASES = {
     "test": "https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
+    "staging": "https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
     "production": "https://xpay.nexigroup.com/api/phoenix-0.0/psp/api/v2/svs",
 }
 LEGACY_CHECKOUT = {
@@ -45,7 +47,7 @@ LEGACY_RECURRING = {
 
 def _api_key(environment: str) -> str:
     if environment not in REST_BASES:
-        raise ValueError("environment must be 'test' or 'production'")
+        raise ValueError("environment must be 'test', 'staging', or 'production'")
     key = current_gateway_credentials().api_key
     if not key:
         raise ValueError("enter the Nexi gateway API key in the MCP client or test UI")
@@ -110,7 +112,7 @@ async def _rest(
     idempotency_key: str | None = None,
 ) -> Any:
     if environment not in REST_BASES:
-        raise ValueError("environment must be 'test' or 'production'")
+        raise ValueError("environment must be 'test', 'staging', or 'production'")
     if (
         not path.startswith("/")
         or path.startswith("//")

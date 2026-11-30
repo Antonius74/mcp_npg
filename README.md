@@ -109,6 +109,15 @@ Gli esempi Python completi e gli snippet sono disponibili in [Python client exam
 
 ## Test e verifica
 
+I test del client e della demo UCP/Ollama/OpenAI/Gemini si eseguono da `client/`:
+
+```bash
+uv sync --extra flight-demo
+uv run pytest -q tests
+```
+
+I provider OpenAI/Gemini sono verificati tramite fixture HTTP simulate, senza usare o addebitare chiavi API reali. I test controllano il formato tool-call, la risposta UCP e che le chiavi non compaiano nel trace.
+
 I test server sono eseguibili da `server/`:
 
 ```bash
@@ -118,6 +127,16 @@ uv run ruff check src tests
 ```
 
 I test AP2 usano chiavi sintetiche per Checkout JWT, mandate dirette e catene delegate, rifiuto importi non corrispondenti, challenge one-shot, ricevute firmate e ciclo Nexi S2S simulato. Non inviano transazioni reali a Nexi; per una prova gateway servono credenziali e sandbox merchant abilitati. Vedi [server README](server/README.md).
+
+Per provare il flusso completo e le funzioni MCP con configurazione generata automaticamente:
+
+```bash
+cd server
+uv sync
+uv run python scripts/smoke_ap2.py
+```
+
+Lo script imposta tutte le variabili AP2 in memoria, crea chiavi e checkout temporanei, registra gli strumenti MCP, prova mandate dirette e autonome, replay, vincoli, ricevute e il ciclo S2S con risposte Nexi simulate. Non avvia un listener HTTP, non richiede `.env` o credenziali reali e non contatta Nexi; cancella chiavi e database temporanei alla fine.
 
 ## Configurazione
 
@@ -200,10 +219,187 @@ Montare il secret della chiave privata in sola lettura; non copiarlo nell'immagi
 ### Sequenza MCP dal backend merchant
 
 1. Il backend crea e firma il checkout finale, includendo `npg_order_id` nell'header/claims del Checkout JWT: l'LLM non deve inventare prezzi, merchant, stato del checkout o ID Nexi.
-2. Il backend chiama `npg_ap2_create_challenge` con Checkout JWT, ID ordine, ID strumento pagamento dalla sessione fidata e ambiente `test`/`production`. Ottiene challenge monouso, audience, nonce e scadenza di 5 minuti.
+2. Il backend chiama `npg_ap2_create_challenge` con Checkout JWT, ID ordine, ID strumento pagamento dalla sessione fidata e ambiente `test`, `staging` o `production`. In staging il gateway usa l'host Nexi `stg-ta.nexigroup.com`; `test` usa `xpaysandbox.nexigroup.com`. Ottiene challenge monouso, audience, nonce e scadenza di 5 minuti.
 3. Wallet/Shopping Agent raccoglie consenso ed emette o presenta le mandate AP2 v0.2. Per deleghe autonome vincola la presentazione a audience e nonce; il server valuta le open mandate sul checkout/pagamento finale.
 4. Dopo il consenso, il client chiama `npg_ap2_authorize_payment` con challenge, lo stesso Checkout JWT, Checkout Mandate e Payment Mandate. Verifica `status == "authorized"` e conserva le ricevute firmate.
 5. Il backend mappa l'instrument ID alla credenziale CP. Solo se il flusso S2S PCI è autorizzato, chiama `npg_ap2_s2s_init` da codice backend fidato. Il tool restituisce `operation_id`, `three_ds_auth_url` e, quando Nexi la fornisce, `three_ds_auth_request`: il merchant deve completare nel browser il redirect/form e la callback secondo la [documentazione S2S Nexi](https://developer.nexi.it/en/api/post-v2-svs-order-init), verificare il ritorno e solo allora invocare `npg_ap2_s2s_pay`. Il repository non ospita la callback merchant. Conservare la Payment Receipt finale.
+
+### Esempio completo: portale voli UCP + mandato AP2 + Nexi
+
+Il repository include un portale dimostrativo che simula un volo Roma–Londra e collega UCP, AP2 e Nexi S2S. Il feed voli è fittizio. La UI mostra ruoli distinti, messaggi applicativi e confini di responsabilità, evitando di presentare il circuito o la banca emittente come parte dell'API gateway.
+
+Per avviare il demo, da `client/`:
+
+```bash
+uv sync --extra flight-demo
+uv run --extra flight-demo python examples/flight_booking/run_demo.py
+```
+
+Apri [http://127.0.0.1:8081](http://127.0.0.1:8081). Il runner genera chiavi AP2 effimere e un token MCP temporaneo, avvia server MCP, merchant UCP e UI sulle porte `8082`, `8083` e `8081`, quindi rimuove chiavi e database temporanei all'uscita.
+
+Nella sezione **Wallet di test** puoi aggiungere più carte di test. La scadenza si imposta con i soli selettori mese/anno (formato inviato MMYY); non viene richiesto il giorno. Le carte restano in memoria nella sessione Streamlit attiva, non sono salvate su disco e scompaiono quando la sessione termina. Il CVV non viene memorizzato nel wallet: viene richiesto nella fase di pagamento e cancellato dopo il tentativo. Riavvia l'intero runner dopo aver aggiornato codice o server MCP, perché il solo refresh della pagina non riavvia il processo MCP.
+
+### Provider del modello nella chat
+
+La chat usa **Ollama locale** come scelta iniziale e rileva i modelli locali installati sull'istanza configurata. I modelli Ollama `:cloud` sono esclusi. Se non appare un modello, installane uno con `ollama pull <modello>` e aggiorna l'elenco.
+
+Dal selettore puoi configurare anche **OpenAI API** o **Google Gemini API**, indicando modello e chiave nell'interfaccia. La chiave viene usata solo dalla UI per la richiesta al provider selezionato, non inserita nel prompt e non registrata nel pannello. Con OpenAI o Gemini, prompt, cronologia chat, definizione del tool e risultato UCP vengono trasmessi al provider cloud scelto. Carta, CVV, chiave Nexi, token MCP e mandate firmate non vengono inviati a nessun provider LLM. Anthropic è rappresentato nella mappa dei ruoli come provider LLM equivalente, ma il selettore della demo al momento non lo integra.
+
+La chat espone al modello un solo tool read-only `search_flights`, che interroga il catalogo UCP merchant. L'agente non può creare checkout, firmare mandate, autorizzare o pagare. Le azioni di acquisto restano esplicite e separate.
+
+### Ruoli e percorso dei messaggi
+
+| Ruolo | Cosa fa e cosa non significa |
+|---|---|
+| Utente / titolare | Scrive la richiesta, decide se firmare il mandato, inserisce la carta di test e completa il passaggio 3DS. |
+| Provider LLM | Ollama, OpenAI o Gemini generano testo e una possibile tool-call. Non autenticano il pagamento e non sono il gateway. Anthropic è un altro provider dello stesso livello. |
+| Agente e-commerce | Coordina il dialogo e la sola ricerca catalogo. La response alla tool-call viene elaborata dal client merchant. |
+| Merchant Aero Demo | È il venditore: gestisce catalogo, prezzo, checkout UCP, ordine e interfaccia di consenso. |
+| Client MCP merchant | Invia le tool-call MCP esplicite al server con token bearer. Le credenziali gateway restano nel percorso server/client PCI, fuori dal prompt. |
+| Server MCP `mcp_npg` | Verifica autenticazione MCP e AP2, challenge, vincoli e replay; poi chiama il gateway per le operazioni S2S. |
+| Nexi NPG / XPay | Gateway/API che riceve richieste S2S come `/order/init` e `/operation/{id}/pay`; restituisce un identificativo e gli esiti disponibili per il merchant. |
+| Payment processor / piattaforma di elaborazione | Elabora la richiesta tecnica e integra acquiring, rischio e autorizzazione secondo prodotto e contratto. Può essere Nexi o un partner; in alcune offerte questo ruolo si sovrappone a gateway/acquirer. La demo non osserva un processor come endpoint distinto. |
+| Acquirer / banca acquiring | Acquisisce i pagamenti per il merchant e regola il rapporto di acquiring. Può essere Nexi oppure una banca come Intesa Sanpaolo, in base al contratto e al profilo terminale. Non è l'issuer della carta. |
+| Circuito Visa / Mastercard | Rete che instrada la richiesta fra acquirer e issuer. Non è il gateway e non decide in quanto banca emittente. |
+| Issuer / banca emittente | Ha emesso la carta e decide l'autorizzazione. Il suo ACS, o quello designato per 3DS, gestisce l'autenticazione del titolare. |
+
+I selettori illustrativi di **processor** e **acquirer** durante il pagamento sono etichette separate per spiegare i ruoli: non vengono trasmessi a Nexi e non cambiano il routing reale. Il circuito viene indicato dal prefisso della carta di test soltanto a scopo didattico. La risposta NPG non dà alla UI ogni messaggio proprietario scambiato fra processor, acquirer, circuito e issuer; la demo dichiara questi passaggi come non osservati, senza inventare identificativi o decisioni.
+
+Il riquadro **Messaggi applicativi tra componenti** è la timeline end-to-end. Espandi ogni evento per vedere mittente, destinatario, trasporto, request, response e significato: chat→provider, provider→tool, client→merchant UCP, client MCP→`mcp_npg`, server→Nexi, handoff browser→ACS 3DS e risultato. Le chiavi, PAN, CVV, mandate/token e valori di autenticazione 3DS sono oscurati. Le richieste/risposte interne dei circuiti non sono intercettate dalla demo.
+
+### Architettura AP2: fatti definiti e decisioni aperte
+
+AP2 definisce i ruoli, i mandati firmati e le verifiche di autorizzazione. Non assegna un wallet specifico, non sceglie l'acquirer del merchant e non definisce il processo di clearing/settlement. Queste scelte appartengono all'integrazione commerciale e tecnica. La [specifica AP2](https://github.com/google-agentic-commerce/AP2/blob/main/docs/ap2/specification.md) distingue Shopping Agent, Credential Provider, Merchant, Merchant Payment Processor e Network.
+
+#### Ruoli e confini
+
+| Soggetto | Ruolo nel protocollo o nei pagamenti | Stato in questa integrazione |
+|---|---|---|
+| **Utente / titolare** | Decide l'acquisto e autorizza il mandato. È la persona a cui appartiene la carta o il conto. | Nella demo conferma il mandato e inserisce una carta sintetica/test. |
+| **Trusted Surface** | Interfaccia fidata che mostra checkout, importo e limiti e raccoglie il consenso. La firma deve essere attribuibile al titolare. | Simulata dal portale Streamlit e da chiavi temporanee; non è un wallet o un'autenticazione forte di produzione. |
+| **Shopping Agent** | Cerca prodotti, prepara checkout e mandate, presenta le prove ai verificatori. | La chat può solo cercare voli; le azioni di acquisto sono pulsanti espliciti del merchant. |
+| **Provider del modello** | Genera testo e richieste di tool; non autentica la carta, non firma il consenso e non instrada pagamenti. | Ollama locale oppure OpenAI/Gemini configurati; dati carta e chiavi non entrano nei prompt. |
+| **Merchant / venditore** | Fornisce e completa il checkout, firma il checkout, verifica il Checkout Mandate e conserva ordine e prove. È il soggetto con il contratto commerciale per la vendita. | Aero Demo gestisce UCP, prezzo e ordine simulati. In produzione occorrono merchant of record, catalogo, fulfillment, policy di annullo/rimborso e backend reali. |
+| **Credential Provider (CP) / wallet** | Origine della credenziale di pagamento. Verifica che il Payment Mandate autorizzi quell'uso e restituisce una credenziale adeguatamente limitata. Può essere una banca, un wallet o un provider terzo. | Non esiste un CP reale. Il wallet della demo è una struttura locale in memoria per la sessione; conserva PAN/scadenza MMYY, non salva il CVV e non tokenizza. |
+| **Merchant Payment Processor** | Riceve dal merchant la Payment Credential, verifica che sia vincolata al checkout e invia la transazione al gateway/acquiring stack. | `mcp_npg` verifica mandate e orchestra chiamate; per il percorso S2S inoltra dati carta al gateway. Non è un processor di circuito indipendente. |
+| **Nexi NPG / XPay** | Gateway API che accetta la richiesta del merchant, gestisce la fase S2S e restituisce identificativi, passaggi 3DS e risultati disponibili. | La demo chiama Nexi sull'ambiente selezionato. La risposta NPG è l'unica fonte per lo stato del pagamento mostrato dalla UI. |
+| **Processor** | Traduce/gestisce messaggi tecnici, controlli antifrode e routing. Può essere fornito da Nexi, dall'acquirer o da un terzo. | Il soggetto e il ruolo esatto dipendono dal contratto e dal terminale; le etichette UI sono didattiche e non cambiano il routing. |
+| **Acquirer / banca acquiring** | Ha il rapporto di acquiring con il merchant; riceve transazioni, le presenta al circuito e regola il payout al merchant secondo contratto, commissioni e riserve. | Non determinabile dalla sola API. Va confermato nel contratto Nexi/acquirer del merchant. Nexi può coprire più ruoli; non presumere che gateway, processor e acquirer siano sempre entità diverse o sempre la stessa. |
+| **Circuito / Network (Visa, Mastercard)** | Applica le regole del circuito e instrada messaggi tra acquiring side e issuer. Fornisce anche servizi di clearing/netting secondo il circuito. Non è la banca che ha emesso la carta. | Non è un endpoint visibile nella demo. Il circuito non è dedotto con certezza dal solo prefisso e non vengono intercettati messaggi di rete. |
+| **Issuer / banca emittente** | Ha emesso la carta e gestisce il conto del titolare. Decide o delega la decisione di autorizzazione; può fornire l'ACS per 3-D Secure. | Non identificabile dalla demo. L'ACS autentica il titolare: il risultato 3DS non equivale da solo all'approvazione finanziaria della transazione. |
+| **Issuer del mandato AP2** | `iss`/chiave che firma il mandato AP2 per conto dell'utente o del wallet. | Nella demo è la chiave temporanea `demo-buyer-wallet`. **Non è l'issuer della carta**: i due termini indicano soggetti diversi. |
+
+#### Flusso di autorizzazione
+
+La sequenza seguente separa l'autorizzazione AP2 dal pagamento con carta. La consegna della Payment Credential da un CP vero è prevista dall'architettura AP2; la demo non la implementa.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Utente / titolare
+    participant TS as Trusted Surface / wallet
+    participant A as Shopping Agent
+    participant M as Merchant / UCP
+    participant CP as Credential Provider
+    participant N as Nexi NPG
+    participant P as Processor / acquirer
+    participant S as Circuito
+    participant I as Issuer / ACS
+
+    M->>A: Checkout UCP finale firmato
+    A->>TS: Richiesta di autorizzazione e limiti AP2
+    TS->>U: Mostra merchant, articoli, importo, strumento e durata
+    U->>TS: Consenso e firma del mandato
+    TS-->>A: Checkout Mandate e Payment Mandate firmati
+    A->>M: Checkout Mandate
+    M->>M: Verifica firma, checkout, importo e vincoli
+    A->>CP: Payment Mandate e richiesta di credenziale
+    CP->>CP: Verifica firma, strumento, importo, payee e limiti
+    CP-->>M: Payment Credential limitata (formato da concordare)
+    M->>N: S2S order/init con credenziale e ordine
+    N-->>M: operationId e possibile challenge 3DS
+    M->>U: Apre il challenge 3DS se richiesto
+    U->>I: Autenticazione titolare presso ACS
+    I-->>M: Esito/ritorno 3DS tramite flusso Nexi
+    M->>N: S2S operation/{id}/pay
+    N->>P: Richiesta di autorizzazione finanziaria
+    P->>S: Instradamento secondo carta e acquiring
+    S->>I: Richiesta di autorizzazione
+    I-->>S: Approvata / rifiutata (o risposta delegata secondo regole)
+    S-->>P: Risposta circuito
+    P-->>N: Risposta processor/acquirer
+    N-->>M: Esito gateway e identificativo operazione
+    M-->>A: Payment Receipt e Checkout Receipt AP2
+```
+
+**Flusso effettivamente dimostrato qui:** il wallet locale firma i mandate AP2 e conserva più carte di test (PAN e scadenza MMYY) solo nella memoria della sessione Streamlit; ogni carta ha un ID AP2 distinto. Il CVV non viene salvato: si inserisce al pagamento, passa al client e al server MCP per la singola richiesta S2S, quindi viene eliminato dalla sessione. Dopo la verifica AP2 il client passa PAN/scadenza/CVV a `mcp_npg`, che invia a Nexi `POST /api/v2/svs/order/init`, poi gestisce il passaggio 3DS e `POST /operation/{id}/pay`. Non c'è un CP che emette un token. Questo esempio serve a mostrare i confini e non dimostra una integrazione wallet/AP2 di produzione.
+
+#### Clearing, settlement e accredito
+
+L'autorizzazione approva o rifiuta l'uso della carta per la transazione. Non equivale all'accredito definitivo sul conto del merchant. Dopo l'autorizzazione e l'eventuale capture, i dettagli finanziari passano nei processi di clearing e settlement previsti da circuito, acquirer e contratto. Lo schema è generale: netting, settlement banks e tempi precisi cambiano per circuito e mercato.
+
+```mermaid
+flowchart LR
+    M[Merchant] -->|capture / presentment| A[Acquirer / processor]
+    A -->|record di clearing| N[Circuito]
+    N -->|posizioni e regolamento| I[Issuer]
+    I -->|regolamento netto tramite i canali previsti| N
+    N -->|regolamento verso acquiring side| A
+    A -->|payout netto secondo contratto| M
+    I -->|addebito su estratto conto| H[Titolare carta]
+```
+
+Visa descrive il clearing come scambio dei dettagli dopo l'autorizzazione e il settlement come regolamento tra issuer e acquirer; Mastercard descrive i propri sistemi di clearing e calcolo delle posizioni nette. In ogni integrazione vanno però confermati i flussi e le tempistiche effettive del circuito e dell'acquirer. [Visa: authorization, clearing e settlement](https://corporate.visa.com/en/solutions/visa-protect/insights/3d-secure.html), [Mastercard Switching](https://www.mastercard.com/eea/switching-services/our-technology/transaction.html).
+
+Nel demo il server attende l'esito della chiamata Nexi e la ricevuta AP2. Il valore `EXECUTED`/ricevuta `Success` indica l'esito riportato dal gateway secondo l'adapter; **non prova che il payout sia già arrivato al conto bancario del merchant**. La demo usa `capture=IMPLICIT`; capture esplicita, rendicontazione, payout, commissioni, storni, rimborsi e chargeback non sono integrati. Per il flusso S2S Nexi restituisce il passaggio 3DS e l'operatore deve completare il redirect/ritorno previsto. La [guida S2S Nexi](https://developer.nexigroup.com/xpayintesa/en-EU/docs/server-to-server/) descrive questa autenticazione e richiede SAQ D per S2S in produzione.
+
+#### Requisiti da soddisfare prima di un'integrazione reale
+
+- **Merchant e contratto:** identificare il merchant of record, paese, valuta, MCC, terminale Nexi, acquirer contrattuale, processor coinvolto e responsabilità per fulfillment, rimborsi, dispute e assistenza.
+- **Checkout UCP:** collegare catalogo, prezzo definitivo, inventario, ordine, idempotenza, scadenze e firma del Checkout JWT; il checkout firmato deve essere la fonte deterministica per importo/payee/item.
+- **Trusted Surface e chiavi AP2:** scegliere chi raccoglie il consenso e firma le mandate; definire custodia HSM/secure enclave, issuer/key IDs fidati, pubblicazione JWKS, rotazione/revoca, audience, nonce, durata, ricevute e conservazione delle prove.
+- **Wallet / CP:** selezionare il wallet del titolare o il Credential Provider, stabilire chi lo gestisce e dove è ospitato (dispositivo, app wallet, banca o servizio remoto), come viene registrato lo strumento e come il CP verifica Payment Mandate e vincoli prima di fornire una credential.
+- **Formato credential:** concordare con CP e Nexi se il pagamento userà network token/cryptogram, token Nexi, credential cifrata o PAN raccolto in un form PCI. Verificare che il formato sia supportato dall'endpoint scelto. Il mandato AP2 contiene un riferimento allo strumento, non la carta.
+- **Nexi e ambiente:** usare host e X-Api-Key appartenenti allo stesso ambiente e allo stesso prodotto/terminale. La UI ora distingue `staging` (`stg-ta.nexigroup.com`) da `test` (`xpaysandbox.nexigroup.com`); REST v1 staging usa il base URL `https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v1`, mentre l'adapter S2S usa il path v2 `/api/phoenix-0.0/psp/api/v2/svs`. Confermare endpoint e abilitazioni con Nexi per lo specifico terminale prima dei test; [API S2S init Nexi](https://developer.nexi.it/en/api/post-v2-svs-order-init).
+- **3-D Secure:** definire chi gestisce return URL, callback server-to-server, verifica del risultato, timeout, retry e abbandono del titolare. Un click di ritorno nel browser non è prova sufficiente dell'esito del pagamento.
+- **PCI e protezione dati:** mappare i sistemi che vedono PAN/CVV, classificare il perimetro PCI, retention e cancellazione. Nexi indica SAQ D per produzione S2S con carta; una credential tokenizzata/hosted può cambiare il perimetro, ma va confermato con acquirer e responsabile PCI.
+- **Autorizzazione e contabilità:** decidere capture implicita/esplicita, void, refund, partial capture, payout, fees/reserve, valute, riconciliazione, estratti conto, dispute/chargeback e relativo owner operativo.
+- **Circuiti e issuer:** confermare circuiti accettati, routing, eventuale stand-in authorization, servizi 3DS/ACS, network token supportato e quali dati/eventi sono consultabili da merchant e acquirer.
+- **Operatività:** concordare idempotency, chiavi e rate limits, webhook/notifiche Nexi, polling e riconciliazione, osservabilità senza PAN/CVV, recovery e supporto su operazioni pendenti.
+
+#### Decisioni ancora aperte e responsabile da coinvolgere
+
+| Punto aperto | Domanda da chiudere | Chi deve confermarlo |
+|---|---|---|
+| **Di chi è il wallet e dove risiede?** | È wallet bancario dell'utente, wallet di terza parte, wallet merchant o Credential Provider indipendente? Gira su dispositivo, browser o backend? Chi fa enrollment, recovery, revoca e supporto? | Merchant e wallet/CP scelto |
+| **Qual è la payment credential?** | L'ID carta locale generato dal wallet demo va mappato a network token, token Nexi, cryptogram o PAN? Chi lo emette, limita al merchant/importo e lo consegna a NPG? Quale API Nexi lo accetta? | CP, Nexi e acquirer |
+| **Chi firma per l'utente?** | Quale Trusted Surface raccoglie il consenso, quale issuer AP2 firma la mandate, dove sono le chiavi e come si gestiscono revoca/rotazione? | Merchant, wallet/CP e team sicurezza |
+| **Chi è processor e chi acquirer?** | Nexi agisce solo da gateway o anche da processor/acquirer? Esiste un partner (es. banca acquiring) e qual è il terminale/MID? | Nexi e acquiring bank/partner |
+| **Chi decide l'autorizzazione?** | Quale issuer emette la carta? Quale ACS gestisce 3DS? Il circuito o un provider autorizzato può fare stand-in? Quali esiti arrivano a Nexi e al merchant? | Issuer, circuito, Nexi e acquirer |
+| **Qual è il flusso di clearing e payout?** | Quale soggetto presenta la capture, quando avviene il clearing, su quale conto e con quale calendario il merchant riceve i fondi? Quali commissioni, riserve, valute e report? | Acquirer e merchant finance |
+| **Come si prova e riconcilia l'esito?** | Quali webhook Nexi sono attivi, come si autenticavano, quali stati sono finali, come gestire timeout e duplicati, e quale ID collega ordine/AP2/NPG/estratto conto? | Merchant backend, Nexi e acquirer |
+| **Quali prove AP2 si conservano?** | Dove si archiviano mandate e receipt, per quanto tempo, come si reperiscono per contestazioni e chi può presentarle? | Merchant, CP, processor e legale/compliance |
+
+Questi punti non vanno riempiti con supposizioni: registrarli come decisioni del progetto con owner, risposta, fonte contrattuale/API e data di conferma. Finché wallet/CP, credential, acquirer e settlement non sono scelti, il portale resta una demo locale e non una reference integration end-to-end.
+
+### Esecuzione del flusso
+
+1. Scrivi una tratta nella chat. Il provider scelto restituisce testo o la funzione `search_flights`; il client interroga UCP e passa il risultato al modello, poi presenta la risposta all'utente.
+2. Imposta la soglia e conferma la firma locale delle Open Checkout/Payment Mandate AP2. Nessuna richiesta Nexi è ancora partita.
+3. Premi **Simula calo del prezzo sotto soglia**. Il feed di disponibilità è simulato e aggiorna il merchant UCP.
+4. Premi **Crea UCP checkout e autorizza con AP2**: Aero Demo crea il checkout UCP, firma il Checkout JWT, `mcp_npg` produce challenge e verifica le mandate delegate.
+5. Seleziona **Staging Nexi** (o Sandbox solo se la chiave appartiene a quell'ambiente), inserisci la carta di test e inizializza S2S. La timeline mostra il payload Nexi `order/init` con campi carta oscurati, l'eventuale URL/parametri 3DS e il ritorno del gateway.
+6. Il browser del titolare apre il passaggio 3DS. Dopo il ritorno, premi **Ho completato il 3DS · verifica pagamento**: `mcp_npg` invia `operation/{id}/pay` a Nexi e attende l'esito autorevole del gateway.
+7. Solo con esito Nexi positivo il merchant completa il checkout UCP e mostra la Payment Receipt AP2 firmata.
+
+1. Interroga il catalogo dalla chat e controlla nel pannello accanto la richiesta/risposta UCP.
+2. Imposta il prezzo massimo e firma il mandato AP2 nel portale.
+3. Premi **Simula calo del prezzo sotto soglia**; il feed voli è una simulazione locale.
+4. Premi **Crea UCP checkout e autorizza con AP2** per verificare i mandate con il server MCP; controlla challenge, nonce e risultato nel pannello dettagli.
+5. Seleziona l'ambiente Nexi associato alla chiave, inserisci una carta di test, avvia S2S, completa il challenge 3DS nel browser e premi **Ho completato il 3DS**.
+6. Il portale finalizza il checkout UCP solo quando Nexi restituisce un esito positivo.
+
+Il mock UCP implementa i profili e le rotte Checkout REST necessarie all'esempio, non un servizio voli né un wallet/credential provider reali. Il portale non simula né intercetta le autorizzazioni ISO 8583/reti private fra Nexi, processor, circuito e issuer; per Nexi S2S rinvia alle [specifiche ufficiali Nexi](https://developer.nexigroup.com/xpayintesa/en-EU/docs/server-to-server/). Il ruolo di circuito e issuer è descritto secondo le guide di [Mastercard](https://www.mastercard.com/eea/switching-services/our-technology/transaction.html) e [Visa](https://corporate.visa.com/en/solutions/visa-protect/insights/3d-secure.html). Il feed non interroga un GDS; il portale non implementa autenticazione UCP di piattaforma né firme HTTP di produzione. Il runner abilita i tool PCI solo sul server demo loopback: eseguilo esclusivamente in locale, in ambiente di test/staging, con carte di test. Per un merchant reale occorrono feed e prenotazione GDS, un Trusted Surface/wallet e Credential Provider effettivi, firma/verifica HTTP UCP, endpoint HTTPS, gestione callback e trattamento carta nel perimetro PCI approvato. La [specifica UCP Checkout REST](https://ucp.dev/latest/specification/shopping/checkout/rest/) documenta discovery, header, idempotenza e requisiti di trasporto; le [specifiche AP2](https://github.com/google-agentic-commerce/AP2/blob/main/docs/ap2/specification.md) descrivono mandate dirette e autonome.
 
 Esempio delle chiamate MCP dal client Python incluso in [`client/mcp_runtime.py`](client/mcp_runtime.py):
 
@@ -517,7 +713,7 @@ LLM provider ← schema/argomenti → app merchant/client ── MCP ──► s
 
 ### Strumenti
 
-Tutti gli strumenti REST accettano `environment` con valore `test` o `production`. Gli importi REST sono unità minori: `1000` equivale a EUR 10,00. Le API disponibili dipendono dal contratto Nexi del merchant.
+Gli strumenti REST accettano `environment` con valore `test`, `staging` o `production`. `staging` usa la base Nexi `https://stg-ta.nexigroup.com/api/phoenix-0.0/psp/api/v1`; `test` usa `xpaysandbox.nexigroup.com`. Gli importi REST sono unità minori: `1000` equivale a EUR 10,00. Le API disponibili dipendono dal contratto Nexi del merchant.
 
 | Strumento | Funzione |
 |---|---|
@@ -696,7 +892,7 @@ La suite locale usa trasporto simulato e non certifica la raggiungibilità o il 
 |---|---|
 | Il client riceve `401` o `403` | Controlla che server e client usino lo stesso `NPG_MCP_AUTH_TOKEN` e che il proxy inoltri `Authorization`. |
 | L'errore chiede la chiave gateway | Inserisci la chiave Nexi nel client/UI. Il server non ha una chiave preconfigurata; verifica che il client invii `X-NPG-API-Key`. |
-| Nexi risponde con chiave non valida | Abbina chiave e ambiente (`test` o `production`) e verifica che il contratto abiliti l'API richiesta. |
+| Nexi risponde con chiave non valida | Abbina chiave e host dell'ambiente (`test`/`xpaysandbox`, `staging`/`stg-ta` o `production`) e verifica che il contratto abiliti l'API richiesta. |
 | Il tool non appare in `tools/list` | S2S e addebito contratto sono disabilitati per default; controlla i relativi flag e riavvia il server. |
 | S2S rifiuta la chiamata | Verifica l'abilitazione PCI del tool, la validità dei dati e il flusso 3DS lato browser. I test automatici non sostituiscono una prova sandbox. |
 | La console non elenca i modelli | Controlla che Ollama sia avviato e che `OLLAMA_URL` punti all'istanza raggiungibile dal processo UI. In Docker, usa l'host gateway appropriato. |

@@ -161,6 +161,21 @@ def test_ap2_challenge_is_one_time(ap2_setup):
         ap2.authorize_checkout_and_payment(*arguments)
 
 
+def test_ap2_challenge_persists_staging_environment(ap2_setup):
+    challenge = ap2.create_checkout_challenge(
+        ap2_setup["checkout_jwt"], "ORDER-123", "wallet-token-abc", "staging"
+    )
+    database = sqlite3.connect(ap2.load_ap2_config().database_path)
+    try:
+        row = database.execute(
+            "SELECT environment FROM ap2_transactions WHERE challenge_id=?",
+            (challenge["challenge_id"],),
+        ).fetchone()
+    finally:
+        database.close()
+    assert row == ("staging",)
+
+
 def test_ap2_autonomous_delegation_chain_is_verified(ap2_setup):
     client = MandateClient()
     agent_key = ap2_setup["agent_key"]
