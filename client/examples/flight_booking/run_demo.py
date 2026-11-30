@@ -7,6 +7,7 @@ import os
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,26 @@ from jwcrypto.jwk import JWK
 ROOT = Path(__file__).resolve().parents[3]
 SERVER = ROOT / "server"
 EXAMPLE = Path(__file__).resolve().parent
+DEMO_PORTS = (8081, 8082, 8083)
+
+
+def ensure_demo_ports_available(ports: tuple[int, ...] = DEMO_PORTS) -> None:
+    """Prevent a new UI from silently connecting to an older MCP/UCP process."""
+    occupied = []
+    for port in ports:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            try:
+                listener.bind(("127.0.0.1", port))
+            except OSError:
+                occupied.append(port)
+    if occupied:
+        ports_text = ", ".join(str(port) for port in occupied)
+        raise SystemExit(
+            f"Porte del demo già occupate: {ports_text}. "
+            "Arresta il vecchio runner con Ctrl+C nel terminale che lo avvia, "
+            "poi ripeti il comando uv run. Questo controllo evita di mescolare "
+            "UI e server MCP/UCP di versioni diverse."
+        )
 
 
 def create_key(kid: str, directory: Path) -> tuple[JWK, Path]:
@@ -36,6 +57,7 @@ def main() -> None:
     uv = shutil.which("uv")
     if not uv:
         raise SystemExit("Installa uv e riprova: https://docs.astral.sh/uv/getting-started/installation/")
+    ensure_demo_ports_available()
     temp = Path(tempfile.mkdtemp(prefix="mcp-npg-flight-demo-"))
     checkout_key, checkout_pem = create_key("demo-merchant", temp)
     buyer_key, buyer_pem = create_key("demo-buyer-wallet", temp)

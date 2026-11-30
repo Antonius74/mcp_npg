@@ -873,7 +873,17 @@ if st.session_state.mandate:
                 st.success(f"Mandate AP2 accettate. Importo autorizzato: € {amount / 100:,.2f}.")
                 st.rerun()
             except Exception as exc:
-                st.error(f"Checkout/AP2 non completato: {_exception_summary(exc, api_key, normalized_api_key, mcp_token, normalized_mcp_token)}")
+                detail = _exception_summary(
+                    exc, api_key, normalized_api_key, mcp_token, normalized_mcp_token
+                )
+                if "environment must be 'test' or 'production'" in detail:
+                    st.error(
+                        "Il server MCP sulla porta 8082 è una versione precedente e non supporta staging. "
+                        "Arresta tutti i processi del vecchio demo con Ctrl+C nel terminale che lo avvia, "
+                        "poi riavvia l'intero runner da questa copia del repository."
+                    )
+                else:
+                    st.error(f"Checkout/AP2 non completato: {detail}")
 
 if st.session_state.authorization:
     auth = st.session_state.authorization

@@ -893,6 +893,7 @@ La suite locale usa trasporto simulato e non certifica la raggiungibilità o il 
 | Il client riceve `401` o `403` | Controlla che server e client usino lo stesso `NPG_MCP_AUTH_TOKEN` e che il proxy inoltri `Authorization`. |
 | L'errore chiede la chiave gateway | Inserisci la chiave Nexi nel client/UI. Il server non ha una chiave preconfigurata; verifica che il client invii `X-NPG-API-Key`. |
 | `Illegal header value` nella console AP2 | La UI pulisce prefissi copiati come `STG:`/`Bearer` e gli spazi esterni. Se l'errore resta, reinserisci solo il valore della chiave Nexi e del token MCP, senza ritorni a capo o caratteri di controllo. |
+| `npg_ap2_create_challenge` accetta solo `test` o `production` | Il server MCP raggiunto sulla porta 8082 è una versione precedente. Arresta il vecchio runner con Ctrl+C e riavvia `uv run --extra flight-demo python examples/flight_booking/run_demo.py` dalla directory `client/`; il runner ora blocca l'avvio se 8081, 8082 o 8083 sono già occupate. |
 | Nexi risponde con chiave non valida | Abbina chiave e host dell'ambiente (`test`/`xpaysandbox`, `staging`/`stg-ta` o `production`) e verifica che il contratto abiliti l'API richiesta. |
 | Il tool non appare in `tools/list` | S2S e addebito contratto sono disabilitati per default; controlla i relativi flag e riavvia il server. |
 | S2S rifiuta la chiamata | Verifica l'abilitazione PCI del tool, la validità dei dati e il flusso 3DS lato browser. I test automatici non sostituiscono una prova sandbox. |
