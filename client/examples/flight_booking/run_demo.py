@@ -28,14 +28,12 @@ def ensure_demo_ports_available(ports: tuple[int, ...] = DEMO_PORTS) -> None:
     """Prevent a new UI from silently connecting to an older MCP/UCP process."""
     occupied = []
     for port in ports:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-            try:
-                listener.bind(("127.0.0.1", port))
-            except OSError as exc:
-                if exc.errno == errno.EADDRINUSE:
-                    occupied.append(port)
-                elif exc.errno not in {errno.EACCES, errno.EPERM}:
-                    raise SystemExit(f"Impossibile verificare la porta {port}: {exc}")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            result = probe.connect_ex(("127.0.0.1", port))
+            if result == 0:
+                occupied.append(port)
+            elif result not in {errno.ECONNREFUSED, errno.EACCES, errno.EPERM}:
+                raise SystemExit(f"Impossibile verificare la porta {port} (errno {result}).")
     if occupied:
         ports_text = ", ".join(str(port) for port in occupied)
         raise SystemExit(

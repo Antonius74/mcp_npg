@@ -1,5 +1,3 @@
-import errno
-
 import pytest
 
 from examples.flight_booking import run_demo
@@ -15,9 +13,8 @@ class FakeSocket:
     def __exit__(self, *_args):
         return None
 
-    def bind(self, address):
-        if address[1] in self.occupied_ports:
-            raise OSError(errno.EADDRINUSE, "already bound")
+    def connect_ex(self, address):
+        return 0 if address[1] in self.occupied_ports else 61
 
 
 def test_runner_rejects_port_used_by_another_demo_process(monkeypatch):
