@@ -721,6 +721,35 @@ def _card_payload(pan: str, expiry_date: str, cvv: str) -> dict[str, Any]:
     return card
 
 
+def _npg_error_details(result: Any, *sensitive_values: str) -> str:
+    """Extract Nexi's documented errors[] diagnostics without echoing payment data."""
+    if not isinstance(result, dict):
+        return ""
+    errors = result.get("errors")
+    if isinstance(errors, dict):
+        errors = [errors]
+    if not isinstance(errors, list):
+        return ""
+    details: list[str] = []
+    for error in errors[:5]:
+        if not isinstance(error, dict):
+            continue
+        code = str(error.get("code", "")).strip()
+        description = str(error.get("description", "")).strip()
+        if code and not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", code):
+            code = ""
+        for secret in sensitive_values:
+            if secret:
+                code = code.replace(secret, "[redacted]")
+                description = description.replace(secret, "[redacted]")
+        description = re.sub(r"[\x00-\x1f\x7f]", " ", description)
+        description = re.sub(r"(?<!\d)\d{12,19}(?!\d)", "[card number redacted]", description)
+        description = description[:240]
+        if code or description:
+            details.append(": ".join(part for part in (code, description) if part))
+    return "; ".join(details)
+
+
 async def initiate_authorized_s2s(
     authorization_id: str,
     pan: str,
@@ -804,7 +833,9 @@ async def initiate_authorized_s2s(
                 "merchant terminal may not be enabled for this S2S operation."
             )
         if response.status_code >= 400:
-            raise AP2Error(f"NPG rejected S2S initialization ({response.status_code})")
+            error_details = _npg_error_details(result, api_key, pan, expiry_date, cvv)
+            suffix = f": {error_details}" if error_details else ""
+            raise AP2Error(f"NPG rejected S2S initialization ({response.status_code}){suffix}")
         operation = result.get("operation", result) if isinstance(result, dict) else {}
         operation_id = operation.get("operationId")
         three_ds_url = result.get("threeDSAuthUrl") or operation.get("threeDSAuthUrl")

@@ -473,3 +473,21 @@ async def _run_s2s_flow(ap2_setup, monkeypatch):
         db.close()
     assert "4111111111111111" not in persisted
     assert "1229" not in persisted
+
+
+def test_npg_error_details_include_safe_errors_without_card_or_key():
+    details = ap2._npg_error_details(
+        {
+            "errors": [{
+                "code": "GW0001",
+                "description": "Invalid card 4111111111111111 with key api-secret-key",
+            }]
+        },
+        "api-secret-key",
+        "4111111111111111",
+    )
+
+    assert details.startswith("GW0001:")
+    assert "api-secret-key" not in details
+    assert "4111111111111111" not in details
+    assert "[redacted]" in details
