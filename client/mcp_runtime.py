@@ -6,6 +6,7 @@ HTTP headers, and never added to model messages or MCP tool arguments.
 
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -59,6 +60,13 @@ class ClientCredentials:
     alias: str = ""
     legacy_mac_key: str = ""
 
+    def __post_init__(self) -> None:
+        self.gateway_api_key = normalize_gateway_api_key(self.gateway_api_key)
+        self.mcp_auth_token = normalize_mcp_auth_token(self.mcp_auth_token)
+        self.terminal = _clean_header_value(self.terminal, "Terminal")
+        self.alias = _clean_header_value(self.alias, "Alias")
+        self.legacy_mac_key = _clean_header_value(self.legacy_mac_key, "Chiave MAC")
+
     def headers(self) -> dict[str, str]:
         headers = {"X-NPG-API-Key": self.gateway_api_key}
         if self.mcp_auth_token:
@@ -70,6 +78,40 @@ class ClientCredentials:
         if self.legacy_mac_key:
             headers["X-NPG-Legacy-MAC-Key"] = self.legacy_mac_key
         return headers
+
+
+def normalize_gateway_api_key(value: str) -> str:
+    """Remove copied environment labels and whitespace before putting a key in a header."""
+    key = str(value).strip()
+    key = re.sub(
+        r"^(?:STG|STAGING|TEST|SANDBOX|PROD|PRODUCTION|X-API-KEY)\s*:\s*",
+        "",
+        key,
+        flags=re.IGNORECASE,
+    ).strip()
+    if not key and not str(value).strip():
+        return ""
+    if not key:
+        raise ValueError("Inserisci la X-Api-Key Nexi senza prefissi vuoti come ‘STG:’.")
+    return _clean_header_value(key, "X-Api-Key")
+
+
+def normalize_mcp_auth_token(value: str) -> str:
+    """Normalize a copied Bearer token and reject values unsafe for HTTP headers."""
+    token = str(value).strip()
+    token = re.sub(r"^Bearer\s+", "", token, flags=re.IGNORECASE).strip()
+    if not token and str(value).strip():
+        raise ValueError("Inserisci il token MCP senza il prefisso vuoto ‘Bearer’.")
+    return _clean_header_value(token, "Token Bearer MCP")
+
+
+def _clean_header_value(value: str, label: str) -> str:
+    value = str(value).strip()
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in value):
+        raise ValueError(
+            f"{label}: valore non valido per un header HTTP. Rimuovi ritorni a capo e caratteri di controllo."
+        )
+    return value
 
 
 READ_ONLY_TOOLS = {

@@ -125,9 +125,15 @@ def _format_wallet_pan_input() -> None:
 
 
 def _format_wallet_cvv_input() -> None:
-    st.session_state.wallet_payment_cvv = "".join(
-        character for character in str(st.session_state.get("wallet_payment_cvv", "")) if character.isdigit()
+    st.session_state.wallet_input_cvv = "".join(
+        character for character in str(st.session_state.get("wallet_input_cvv", "")) if character.isdigit()
     )[:3]
+
+
+def _clear_wallet_cvv_for_selection() -> None:
+    st.session_state.wallet_input_cvv = ""
+    st.session_state.wallet_payment_cvv = ""
+    st.session_state.wallet_cvv_card_id = None
 
 
 def _selected_demo_wallet_card() -> dict | None:
@@ -137,12 +143,27 @@ def _selected_demo_wallet_card() -> dict | None:
 
 
 def _save_demo_wallet_card() -> None:
-    """Save a test card without CVV in the local, session-only demo wallet."""
+    """Save a test card; keep CVV only as session memory for its next payment."""
     pan = "".join(character for character in str(st.session_state.get("wallet_input_pan", "")) if character.isdigit())
+    cvv = str(st.session_state.get("wallet_input_cvv", ""))
+    selected_card = _selected_demo_wallet_card()
+    if not pan and selected_card:
+        if not cvv.isdigit() or len(cvv) != 3:
+            st.session_state.demo_wallet_error = "Inserisci un CVV di test di 3 cifre per la carta selezionata."
+            return
+        st.session_state.wallet_payment_cvv = cvv
+        st.session_state.wallet_cvv_card_id = selected_card["id"]
+        st.session_state.wallet_input_cvv = ""
+        st.session_state.demo_wallet_error = ""
+        st.session_state.demo_wallet_message = f"CVV pronto per il prossimo pagamento della carta •••• {selected_card['last4']}."
+        return
     month = str(st.session_state.get("wallet_input_expiry_month", ""))
     year = st.session_state.get("wallet_input_expiry_year")
     if not pan.isdigit() or not 12 <= len(pan) <= 19:
         st.session_state.demo_wallet_error = "Inserisci un PAN di test valido (12–19 cifre)."
+        return
+    if not cvv.isdigit() or len(cvv) != 3:
+        st.session_state.demo_wallet_error = "Inserisci un CVV di test di 3 cifre."
         return
     if month not in {f"{value:02d}" for value in range(1, 13)} or not isinstance(year, int):
         st.session_state.demo_wallet_error = "Seleziona mese e anno di scadenza della carta."
@@ -160,17 +181,21 @@ def _save_demo_wallet_card() -> None:
     instruments.append(instrument)
     st.session_state.demo_wallet_instruments = instruments
     st.session_state.demo_wallet_selected_id = instrument["id"]
+    st.session_state.wallet_payment_cvv = cvv
+    st.session_state.wallet_cvv_card_id = instrument["id"]
     st.session_state.demo_wallet_error = ""
+    st.session_state.demo_wallet_message = f"Carta •••• {instrument['last4']} salvata nel wallet di sessione."
     add_protocol_event("AP2", "Titolare → wallet di test · aggiunta strumento", {
         "from": "Utente / titolare",
         "to": "Wallet di test locale Aero Demo",
         "payment_instrument_id": instrument["id"],
         "displayed_card": f"•••• {instrument['last4']}",
         "fields_received": {"PAN": "[redacted]", "expiryMonth": month, "expiryYear": year},
-        "storage": "PAN e scadenza solo nella memoria della sessione demo; il CVV non viene salvato",
+        "storage": "PAN e scadenza nel wallet della sessione; CVV tenuto temporaneamente in memoria per il prossimo pagamento e mai persistito",
         "model_provider_receives_fields": False,
     })
     st.session_state.wallet_input_pan = ""
+    st.session_state.wallet_input_cvv = ""
     st.session_state.wallet_input_expiry_month = f"{date.today().month:02d}"
     st.session_state.wallet_input_expiry_year = date.today().year
 
@@ -182,6 +207,23 @@ def _queue_wallet_payment() -> None:
     )
     st.session_state.wallet_payment_requested = True
     st.session_state.wallet_payment_cvv = ""
+    st.session_state.wallet_cvv_card_id = None
+    st.session_state.demo_wallet_message = ""
+
+
+def _exception_summary(exc: Exception, *secrets: str) -> str:
+    """Unwrap TaskGroup/ExceptionGroup errors into actionable leaf messages."""
+    children = getattr(exc, "exceptions", None)
+    if children:
+        message = "; ".join(
+            part for part in (_exception_summary(child, *secrets) for child in children) if part
+        )
+    else:
+        message = str(exc) or type(exc).__name__
+    for secret in secrets:
+        if secret:
+            message = message.replace(secret, "[redacted]")
+    return message
 
 
 def _call(credentials: ClientCredentials, tool: str, args: dict) -> dict:
@@ -363,16 +405,18 @@ st.caption(f"Profilo UCP rilevato · versione {profile_data['ucp']['version']} �
 with st.container(border=True):
     st.subheader("Wallet di test · configura la carta Nexi staging")
     st.caption(
-        "Inserisci una carta Nexi di test e salvala nel wallet locale della demo. Le carte restano solo in memoria finché la sessione Streamlit è attiva; ogni carta ha un ID AP2 distinto. Il CVV non viene salvato."
+        "Aggiungi una carta Nexi di test al wallet locale. PAN e scadenza restano nella sessione Streamlit; il CVV è tenuto solo temporaneamente in memoria per il prossimo pagamento e non viene mai scritto su disco."
     )
     wallet_cards = st.session_state.get("demo_wallet_instruments", [])
     wallet_card = _selected_demo_wallet_card()
     wallet_locked = bool(st.session_state.get("mandate") or st.session_state.get("authorization"))
+    wallet_can_supply_cvv = not (st.session_state.get("payment_init") or st.session_state.get("payment_result"))
     if wallet_cards:
         st.selectbox(
             "Carta selezionata nel wallet",
             options=[card["id"] for card in wallet_cards],
             key="demo_wallet_selected_id",
+            on_change=_clear_wallet_cvv_for_selection,
             format_func=lambda card_id: next(
                 f"Carta •••• {card['last4']} · scade {card['expiry_date'][:2]}/{card['expiry_date'][2:]}"
                 for card in wallet_cards if card["id"] == card_id
@@ -391,38 +435,57 @@ with st.container(border=True):
         on_change=_format_wallet_pan_input,
         disabled=wallet_locked,
     )
-    wallet_expiry_month_col, wallet_expiry_year_col = st.columns(2)
+    wallet_expiry_month_col, wallet_expiry_year_col, wallet_cvv_col = st.columns([1.2, 1, 0.8])
     today = date.today()
+    italian_months = [
+        "Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno",
+        "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre",
+    ]
     with wallet_expiry_month_col:
         month_options = [f"{month:02d}" for month in range(1, 13)]
         st.selectbox(
-            "Mese di scadenza",
+            "Mese (MM)",
             options=month_options,
             index=today.month - 1,
-            format_func=lambda month: date(2000, int(month), 1).strftime("%B").capitalize(),
+            format_func=lambda month: f"{italian_months[int(month) - 1]} ({month})",
             key="wallet_input_expiry_month",
             disabled=wallet_locked,
         )
     with wallet_expiry_year_col:
         st.selectbox(
-            "Anno di scadenza",
-            options=list(range(today.year, today.year + 21)),
+            "Anno (AAAA)",
+            options=list(range(today.year, today.year + 16)),
+            format_func=lambda year: f"{year} · {year % 100:02d}",
             key="wallet_input_expiry_year",
             disabled=wallet_locked,
         )
+    with wallet_cvv_col:
+        st.text_input(
+            "CVV",
+            type="password",
+            max_chars=3,
+            placeholder="•••",
+            key="wallet_input_cvv",
+            on_change=_format_wallet_cvv_input,
+            disabled=wallet_locked and not (wallet_card and wallet_can_supply_cvv),
+            help="Tre cifre. Usato solo per il prossimo pagamento e non salvato nella carta.",
+        )
     st.button(
-        "Salva / aggiorna carta nel wallet",
+        "Usa CVV per la carta selezionata" if wallet_card and not st.session_state.get("wallet_input_pan") else "Salva carta nel wallet",
         on_click=_save_demo_wallet_card,
         type="primary",
-        disabled=wallet_locked,
+        disabled=(wallet_locked and not (wallet_card and wallet_can_supply_cvv))
+        or (not st.session_state.get("wallet_input_pan") and not wallet_card),
     )
     if wallet_locked:
         st.caption("Carta bloccata per questa autorizzazione AP2; termina o annulla il flusso prima di configurare un altro strumento.")
     if st.session_state.get("demo_wallet_error"):
         st.error(st.session_state.demo_wallet_error)
+    if st.session_state.get("demo_wallet_message"):
+        st.success(st.session_state.demo_wallet_message)
     st.caption(
-        "Il numero carta viene formattato a gruppi di 4 cifre. La scadenza richiede solo mese e anno (nessun giorno). "
-        "Il CVV si inserisce solo al momento del pagamento e viene eliminato dopo la singola richiesta. "
+        "Il numero carta viene formattato a gruppi di 4 cifre. La scadenza richiede solo mese e anno (nessun giorno), in formato MMYY. "
+        "Per una carta già nel wallet inserisci di nuovo il CVV e premi ‘Usa CVV’; viene cancellato dopo il tentativo di pagamento. "
         "Simulazione didattica, non tokenizzazione: usa solo carte di test."
     )
 
@@ -678,7 +741,12 @@ if st.session_state.mandate:
             key="flight_nexi_environment",
             help="La X-Api-Key deve appartenere allo stesso ambiente selezionato.",
         )
-        api_key = st.text_input("Chiave API Nexi · X-Api-Key", type="password", key="nexi_api_key")
+        api_key = st.text_input(
+            "Chiave API Nexi · X-Api-Key",
+            type="password",
+            key="nexi_api_key",
+            help="Puoi incollare la chiave anche con il prefisso ‘STG:’; il client lo rimuove prima di creare l'header.",
+        )
         mcp_token = st.text_input(
             "Token del server MCP locale",
             value=os.getenv("NPG_MCP_AUTH_TOKEN", ""),
@@ -687,8 +755,13 @@ if st.session_state.mandate:
         )
         st.caption("Credenziali inserite nel client e non incluse nei prompt.")
         if st.button("Crea UCP checkout e autorizza con AP2", type="primary", disabled=not (api_key and mcp_token)):
+            normalized_api_key = ""
+            normalized_mcp_token = ""
             try:
                 credentials = ClientCredentials(MCP_URL, api_key, mcp_token, nexi_environment)
+                api_key = credentials.gateway_api_key
+                normalized_api_key = credentials.gateway_api_key
+                normalized_mcp_token = credentials.mcp_auth_token
                 checkout_data, _ = ucp_request(
                     "POST",
                     "/ucp/v1/checkout-sessions",
@@ -800,7 +873,7 @@ if st.session_state.mandate:
                 st.success(f"Mandate AP2 accettate. Importo autorizzato: € {amount / 100:,.2f}.")
                 st.rerun()
             except Exception as exc:
-                st.error(f"Checkout/AP2 non completato: {exc}")
+                st.error(f"Checkout/AP2 non completato: {_exception_summary(exc, api_key, normalized_api_key, mcp_token, normalized_mcp_token)}")
 
 if st.session_state.authorization:
     auth = st.session_state.authorization
@@ -819,15 +892,8 @@ if st.session_state.authorization:
             st.success(f"Wallet pronto · carta test •••• {wallet_card['last4']}")
         else:
             st.warning("Configura prima una carta di test nella sezione ‘Wallet di test’ in alto.")
-        st.text_input(
-            "CVV della carta selezionata · 3 cifre",
-            type="password",
-            max_chars=3,
-            placeholder="123",
-            key="wallet_payment_cvv",
-            on_change=_format_wallet_cvv_input,
-            disabled=not wallet_card,
-        )
+        if wallet_card and st.session_state.get("wallet_cvv_card_id") == wallet_card["id"]:
+            st.caption("CVV disponibile solo in memoria per il pagamento della carta selezionata.")
         processor_scenario = st.selectbox(
             "Payment processor da mostrare nella spiegazione",
             [
@@ -851,7 +917,11 @@ if st.session_state.authorization:
         st.button(
             "Paga con la carta del wallet · Nexi S2S",
             type="primary",
-            disabled=not wallet_card or len(str(st.session_state.get("wallet_payment_cvv", ""))) != 3,
+            disabled=(
+                not wallet_card
+                or st.session_state.get("wallet_cvv_card_id") != (wallet_card or {}).get("id")
+                or len(str(st.session_state.get("wallet_payment_cvv", ""))) != 3
+            ),
             on_click=_queue_wallet_payment,
         )
         if st.session_state.pop("wallet_payment_requested", False):
