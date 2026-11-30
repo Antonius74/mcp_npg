@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
@@ -30,8 +31,11 @@ def ensure_demo_ports_available(ports: tuple[int, ...] = DEMO_PORTS) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             try:
                 listener.bind(("127.0.0.1", port))
-            except OSError:
-                occupied.append(port)
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE:
+                    occupied.append(port)
+                elif exc.errno not in {errno.EACCES, errno.EPERM}:
+                    raise SystemExit(f"Impossibile verificare la porta {port}: {exc}")
     if occupied:
         ports_text = ", ".join(str(port) for port in occupied)
         raise SystemExit(

@@ -1,3 +1,5 @@
+import errno
+
 import pytest
 
 from examples.flight_booking import run_demo
@@ -15,7 +17,7 @@ class FakeSocket:
 
     def bind(self, address):
         if address[1] in self.occupied_ports:
-            raise OSError("already bound")
+            raise OSError(errno.EADDRINUSE, "already bound")
 
 
 def test_runner_rejects_port_used_by_another_demo_process(monkeypatch):
