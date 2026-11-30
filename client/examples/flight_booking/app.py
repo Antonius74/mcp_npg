@@ -43,6 +43,7 @@ from jwcrypto.jwk import JWK
 
 from mcp_runtime import ClientCredentials, call_mcp_tool
 from ecommerce_agent import local_ollama_models, run_agent_turn
+from run_demo import new_gateway_order_id
 
 UCP_URL = os.getenv("FLIGHT_UCP_URL", "http://127.0.0.1:8083")
 MCP_URL = os.getenv("NPG_MCP_URL", "http://127.0.0.1:8082/mcp")
@@ -307,9 +308,7 @@ def ucp_request(
 
 def _make_checkout_jwt(ucp_checkout: dict) -> tuple[str, Checkout, str]:
     checkout = Checkout.model_validate(ucp_checkout)
-    # Nexi permits 27 characters but strongly recommends <=18 for circuit
-    # compatibility. Keep a short stable prefix and a 16-hex unique suffix.
-    order_id = f"FL{uuid.uuid4().hex[:16].upper()}"
+    order_id = new_gateway_order_id()
     now = int(time.time())
     claims = {
         **checkout.model_dump(mode="json"),

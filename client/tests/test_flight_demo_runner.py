@@ -28,3 +28,10 @@ def test_runner_accepts_free_port(monkeypatch):
     monkeypatch.setattr(run_demo.socket, "socket", lambda *_args: FakeSocket(set()))
 
     run_demo.ensure_demo_ports_available((8082,))
+
+
+def test_demo_gateway_order_id_respects_nexi_recommended_length():
+    order_id = run_demo.new_gateway_order_id()
+    assert len(order_id) == 18
+    assert order_id.startswith("FL")
+    assert order_id.isalnum()

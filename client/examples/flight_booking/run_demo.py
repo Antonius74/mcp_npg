@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -22,6 +23,11 @@ ROOT = Path(__file__).resolve().parents[3]
 SERVER = ROOT / "server"
 EXAMPLE = Path(__file__).resolve().parent
 DEMO_PORTS = (8081, 8082, 8083)
+
+
+def new_gateway_order_id() -> str:
+    """Use Nexi's recommended <=18-character orderId length."""
+    return f"FL{uuid.uuid4().hex[:16].upper()}"
 
 
 def ensure_demo_ports_available(ports: tuple[int, ...] = DEMO_PORTS) -> None:
@@ -119,7 +125,7 @@ def main() -> None:
         print("UCP merchant: http://127.0.0.1:8083/.well-known/ucp")
         print("Server MCP:   http://127.0.0.1:8082/mcp")
         print("Chiavi demo temporanee in:", temp)
-        print("Usa solo credenziali Nexi sandbox. Ctrl+C arresta i servizi e rimuove le chiavi.")
+        print("Usa credenziali Nexi dell'ambiente selezionato nella UI. Ctrl+C arresta i servizi e rimuove le chiavi.")
         while all(process.poll() is None for process in processes):
             time.sleep(0.5)
     except KeyboardInterrupt:
