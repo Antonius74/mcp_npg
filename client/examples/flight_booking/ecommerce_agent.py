@@ -14,8 +14,14 @@ import ollama
 
 AGENT_SYSTEM_PROMPT = """Sei l'agente e-commerce del portale Aero Demo. Rispondi in italiano, in modo chiaro.
 Usa search_flights per cercare nel catalogo UCP e basa i prezzi soltanto sulle risposte del merchant.
-Puoi suggerire una soglia, ma non firmare mandati, creare ordini, autorizzare pagamenti o inviare dati carta.
-Il consenso AP2 e l'addebito Nexi sono gestiti da controlli espliciti separati nel portale e richiedono l'azione dell'utente.
+Se l'utente chiede esplicitamente di acquistare il volo mostrato quando il prezzo raggiunge una soglia,
+usa prepare_ap2_purchase_mandate con l'importo massimo richiesto. Se la soglia è assente o ambigua,
+chiedila prima. Con wallet già configurato, la richiesta esplicita dell'utente attiva la firma locale
+dei mandate AP2; il tool non crea ordini e non avvia pagamenti. Se il wallet manca, prepara una bozza
+che l'utente potrà firmare dopo averlo configurato. Se il risultato è `signature_requested`, di' che la
+firma è in corso e non affermare che sia già completata; se è `draft_ready_wallet_required`, spiega che
+serve configurare il wallet e firmare dal portale. Non usare lo strumento se l'utente chiede solo
+informazioni o un suggerimento.
 Se non trovi un volo, dillo senza inventare disponibilità o prezzi. Il feed della demo è simulato."""
 
 FLIGHT_SEARCH_TOOL = {
@@ -35,7 +41,31 @@ FLIGHT_SEARCH_TOOL = {
     },
 }
 
-OLLAMA_TOOLS = [FLIGHT_SEARCH_TOOL]
+PREPARE_AP2_PURCHASE_MANDATE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "prepare_ap2_purchase_mandate",
+        "description": (
+            "Genera il mandato AP2 per il volo attualmente mostrato solo dopo una richiesta esplicita "
+            "dell'utente di acquistarlo entro una soglia. Se il wallet è configurato, il client ne richiede "
+            "la firma locale; altrimenti prepara una bozza. Non crea ordini e non avvia pagamenti."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "max_price_eur": {
+                    "type": "number",
+                    "description": "Importo massimo in euro autorizzato dall'utente, soglia inclusiva.",
+                },
+            },
+            "required": ["max_price_eur"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+OLLAMA_TOOLS = [FLIGHT_SEARCH_TOOL, PREPARE_AP2_PURCHASE_MANDATE_TOOL]
+AgentToolCallback = Callable[[dict[str, Any]], dict[str, Any]]
 TraceCallback = Callable[[str, str, dict[str, Any]], None]
 
 _SENSITIVE_TEXT_PATTERNS = (
@@ -44,14 +74,38 @@ _SENSITIVE_TEXT_PATTERNS = (
     re.compile(r"(?i)\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9._-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,})"),
     re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])"),
 )
+_UUID_TEXT = re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+_TOOL_CALL_ID_TEXT = re.compile(r"(?i)\bcall_[0-9a-f]{32}\b")
+_SENSITIVE_FIELD_NAMES = {
+    "pan", "cvv", "cvc", "cardnumber", "creditcardnumber", "numerocarta",
+    "apikey", "npgapikey", "mcpauthtoken", "accesstoken", "refreshtoken",
+    "bearertoken", "privatekey", "mandate", "paymentmandate", "checkoutmandate",
+}
+_IDENTIFIER_FIELD_NAMES = {
+    "id", "toolcallid", "callid", "checkoutid", "orderid", "operationid",
+    "challengeid", "paymentinstrumentid", "requestid", "messageid", "responseid",
+}
 
 
 def _contains_sensitive_text(value: Any) -> bool:
     if isinstance(value, dict):
-        return any(_contains_sensitive_text(item) for item in value.values())
+        for key, item in value.items():
+            normalized_key = re.sub(r"[^a-z0-9]", "", str(key).lower())
+            if normalized_key in _SENSITIVE_FIELD_NAMES and item not in (None, "", [], {}):
+                return True
+            if normalized_key in _IDENTIFIER_FIELD_NAMES:
+                continue
+            if _contains_sensitive_text(item):
+                return True
+        return False
     if isinstance(value, (list, tuple)):
         return any(_contains_sensitive_text(item) for item in value)
-    return isinstance(value, str) and any(pattern.search(value) for pattern in _SENSITIVE_TEXT_PATTERNS)
+    if not isinstance(value, str):
+        return False
+    # Tool-call and entity UUIDs are protocol identifiers, not credentials.
+    candidate = _UUID_TEXT.sub("", value)
+    candidate = _TOOL_CALL_ID_TEXT.sub("", candidate)
+    return any(pattern.search(candidate) for pattern in _SENSITIVE_TEXT_PATTERNS)
 
 
 def _trace(trace: TraceCallback | None, event: str, details: dict[str, Any]) -> None:
@@ -123,6 +177,17 @@ def local_ollama_models(base_url: str, *, http_client=httpx) -> list[str]:
     })
 
 
+def ollama_available_models(base_url: str, *, http_client=httpx) -> list[str]:
+    """List all models known to an Ollama daemon, including remote cloud aliases."""
+    response = http_client.get(f"{base_url.rstrip('/')}/api/tags", timeout=3)
+    response.raise_for_status()
+    return sorted({
+        str(item["name"])
+        for item in response.json().get("models", [])
+        if item.get("name")
+    })
+
+
 def _message_dict(message: Any) -> dict[str, Any]:
     if hasattr(message, "model_dump"):
         return message.model_dump(exclude_none=True)
@@ -149,7 +214,7 @@ def _http_provider_turn(
         body = {
             "model": model,
             "messages": _openai_messages(messages),
-            "tools": [FLIGHT_SEARCH_TOOL],
+            "tools": OLLAMA_TOOLS,
             "tool_choice": "auto",
             "parallel_tool_calls": False,
         }
@@ -261,16 +326,19 @@ def _gemini_request(messages: list[dict[str, Any]]) -> dict[str, Any]:
             contents.append({"role": "user", "parts": [{
                 "functionResponse": {"name": message.get("tool_name", "search_flights"), "response": result}
             }]})
-    function = FLIGHT_SEARCH_TOOL["function"]
-    parameters = {k: v for k, v in function["parameters"].items() if k != "additionalProperties"}
-    return {
-        "systemInstruction": {"parts": [{"text": system}]},
-        "contents": contents,
-        "tools": [{"functionDeclarations": [{
+    function_declarations = []
+    for tool in OLLAMA_TOOLS:
+        function = tool["function"]
+        parameters = {k: v for k, v in function["parameters"].items() if k != "additionalProperties"}
+        function_declarations.append({
             "name": function["name"],
             "description": function["description"],
             "parameters": parameters,
-        }]}],
+        })
+    return {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": contents,
+        "tools": [{"functionDeclarations": function_declarations}],
         "toolConfig": {"functionCallingConfig": {"mode": "AUTO"}},
     }
 
@@ -306,11 +374,12 @@ def run_agent_turn(
     api_key: str = "",
     ucp_url: str,
     trace: TraceCallback | None = None,
+    prepare_ap2_mandate: AgentToolCallback | None = None,
     ollama_client_factory=ollama.Client,
     http_client_factory=httpx.Client,
     max_tool_rounds: int = 4,
 ) -> tuple[list[dict[str, Any]], str]:
-    """Run one chat turn and execute only the read-only UCP search tool."""
+    """Run a chat turn with UCP search and an AP2 mandate-draft handoff."""
     user_text = user_text.strip()
     if not user_text:
         raise ValueError("Il messaggio non può essere vuoto")
@@ -331,10 +400,11 @@ def run_agent_turn(
     for _ in range(max_tool_rounds):
         if provider == "ollama":
             request = {"model": model, "messages": messages, "tools": OLLAMA_TOOLS}
+            cloud_model = model.endswith((":cloud", "-cloud"))
             _trace(trace, "Request · Ollama", {
                 "from": "Aero Demo · agente e-commerce",
-                "to": "Ollama indicato",
-                "transport": "HTTP locale /api/chat",
+                "to": "Ollama locale → Ollama Cloud" if cloud_model else "Ollama locale",
+                "transport": "HTTP locale /api/chat; inferenza remota Ollama Cloud" if cloud_model else "HTTP locale /api/chat",
                 "body": request,
             })
             response = client.chat(**request)
@@ -379,9 +449,7 @@ def run_agent_turn(
                 "call_id": call_id,
                 "arguments": arguments,
             })
-            if name != "search_flights":
-                content = json.dumps({"error": "tool non consentito"}, ensure_ascii=False)
-            else:
+            if name == "search_flights":
                 try:
                     result = search_flights(
                         ucp_url,
@@ -393,6 +461,17 @@ def run_agent_turn(
                     content = json.dumps(result, ensure_ascii=False)
                 except Exception as exc:
                     content = json.dumps({"error": str(exc)[:300]}, ensure_ascii=False)
+            elif name == "prepare_ap2_purchase_mandate":
+                if prepare_ap2_mandate is None:
+                    result = {"error": "La preparazione del mandato AP2 non è disponibile in questo client."}
+                else:
+                    try:
+                        result = prepare_ap2_mandate(arguments)
+                    except Exception as exc:
+                        result = {"error": str(exc)[:300]}
+                content = json.dumps(result, ensure_ascii=False)
+            else:
+                content = json.dumps({"error": "tool non consentito"}, ensure_ascii=False)
             messages.append({"role": "tool", "tool_name": name or "unknown", "content": content})
             messages[-1]["tool_call_id"] = call_id
             _trace(trace, f"Tool result · {name or 'unknown'}", {

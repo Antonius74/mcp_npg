@@ -660,6 +660,25 @@ def authorize_checkout_and_payment(
         if current is None or current["status"] != "issued" or current["expires_at"] <= now:
             connection.rollback()
             raise AP2Error("AP2 challenge was consumed concurrently or expired")
+        # A mandate reservation is only live while its transaction can still
+        # proceed. In particular, an authorized transaction that never began
+        # S2S becomes unusable when its five-minute challenge expires. Reclaim
+        # those reservations on the next authorization attempt so an abandoned
+        # checkout cannot lock an open mandate forever. Keep locks for
+        # initiating/initiated/paying operations: Nexi may already have created
+        # an operation and releasing those could permit a duplicate payment.
+        connection.execute(
+            """DELETE FROM ap2_mandate_locks
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM ap2_transactions AS tx
+                    WHERE tx.challenge_id = ap2_mandate_locks.challenge_id
+                      AND (
+                          (tx.status = 'authorized' AND tx.expires_at > ?)
+                          OR tx.status IN ('initiating', 'initiated', 'paying')
+                      )
+                )""",
+            (now,),
+        )
         for reference in all_refs:
             if connection.execute(
                 "SELECT 1 FROM ap2_used_mandates WHERE mandate_reference=?", (reference,)
@@ -671,7 +690,12 @@ def authorize_checkout_and_payment(
                 "SELECT 1 FROM ap2_mandate_locks WHERE mandate_reference=?", (reference,)
             ).fetchone():
                 connection.rollback()
-                raise AP2Error("An overlapping AP2 mandate is already being processed")
+                raise AP2Error(
+                    "This open AP2 mandate is bound to another active authorization/payment. "
+                    "Complete or reconcile that payment first to avoid a duplicate charge. "
+                    "If the previous authorization never started gateway payment, its reservation "
+                    "is released after the five-minute authorization window expires."
+                )
         for reference in all_refs:
             connection.execute(
                 "INSERT INTO ap2_used_mandates(mandate_reference, challenge_id, used_at) VALUES (?, ?, ?)"

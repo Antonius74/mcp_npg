@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
+import re
 import time
 import uuid
 from datetime import date, datetime
@@ -42,7 +44,7 @@ from ap2.sdk.utils import compute_sha256_b64url
 from jwcrypto.jwk import JWK
 
 from mcp_runtime import ClientCredentials, call_mcp_tool
-from ecommerce_agent import local_ollama_models, run_agent_turn
+from ecommerce_agent import ollama_available_models, run_agent_turn
 from run_demo import new_gateway_order_id
 
 UCP_URL = os.getenv("FLIGHT_UCP_URL", "http://127.0.0.1:8083")
@@ -143,6 +145,85 @@ def _selected_demo_wallet_card() -> dict | None:
     return next((card for card in cards if card["id"] == selected_id), None)
 
 
+def _prepare_ap2_mandate_draft(
+    arguments: dict,
+    flight: dict,
+    price_eur: float,
+    user_text: str,
+) -> dict:
+    """Handle an explicit chat request by signing locally or leaving a wallet-dependent draft."""
+    if st.session_state.get("mandate") or st.session_state.get("authorization"):
+        return {"error": "Esiste già un mandato o un'autorizzazione attiva; completa o annulla il flusso corrente prima di prepararne un altro."}
+    try:
+        limit_eur = float(arguments.get("max_price_eur"))
+    except (TypeError, ValueError):
+        return {"error": "Indica una soglia massima in euro prima di preparare il mandato AP2."}
+    if not math.isfinite(limit_eur) or not 10 <= limit_eur <= 2500:
+        return {"error": "La soglia del mandato AP2 deve essere tra 10 e 2.500 EUR."}
+    limit_eur = round(limit_eur, 2)
+    explicit_action = re.search(
+        r"\b(?:compra|comopra|acquista|prenota|genera|crea|prepara|firma|autorizza)\w*\b",
+        user_text,
+        re.IGNORECASE,
+    )
+    threshold_context = re.search(
+        r"\b(?:sotto|inferiore|minore|meno di|fino a|massimo|budget|entro|raggiunge|raggiungere)\b",
+        user_text,
+        re.IGNORECASE,
+    )
+    requested_values = [
+        float(value.replace(",", "."))
+        for value in re.findall(r"\d+(?:[.,]\d{1,2})?", user_text)
+    ]
+    if (
+        not explicit_action
+        or not threshold_context
+        or not any(abs(value - limit_eur) < 0.01 for value in requested_values)
+        or re.search(r"\bnon\s+(?:comprare|compra|acquistare|acquista|prenotare|prenota|generare|creare|firmare|autorizzare)\b", user_text, re.IGNORECASE)
+    ):
+        return {"error": "Per firmare il mandato serve una richiesta esplicita di acquisto con una soglia indicata chiaramente."}
+    flight_title = f"{flight['origin']} → {flight['destination']} · {flight['departure']}"
+    draft = {
+        "max_price_eur": limit_eur,
+        "flight_id": flight["id"],
+        "flight_title": flight_title,
+        "current_price_eur": round(price_eur, 2),
+        "created_from": "richiesta esplicita nella chat e-commerce",
+    }
+    st.session_state.ap2_mandate_draft = draft
+    st.session_state.open_mandate_threshold_eur = limit_eur
+    st.session_state.open_mandate_consent = False
+    card = _selected_demo_wallet_card()
+    if card:
+        st.session_state.ap2_mandate_request_pending = True
+    add_protocol_event("AP2", "Agente → portale · richiesta mandato AP2", {
+        "from": "Agente e-commerce · tool prepare_ap2_purchase_mandate",
+        "to": "Aero Demo · area revisione AP2",
+        "flight_id": flight["id"],
+        "flight": flight_title,
+        "max_price_eur": limit_eur,
+        "currency": "EUR",
+        "current_price_eur": round(price_eur, 2),
+        "wallet_ready": bool(card),
+        "signed": False,
+        "payment_started": False,
+        "signature_trigger": "richiesta esplicita dell'utente in chat" if card else "wallet non configurato",
+        "next_action": "Firma locale del wallet in questa sessione; nessuna richiesta Nexi." if card else "Configura il wallet per poter firmare nel portale.",
+    })
+    return {
+        "status": "signature_requested" if card else "draft_ready_wallet_required",
+        "flight": flight_title,
+        "max_price_eur": limit_eur,
+        "currency": "EUR",
+        "current_price_eur": round(price_eur, 2),
+        "wallet_ready": bool(card),
+        "requires_user_signature": not bool(card),
+        "signed": False,
+        "payment_started": False,
+        "next_step": "Il wallet locale firmerà ora il mandato richiesto; non verrà creato alcun ordine né avviato alcun pagamento." if card else "Configura il wallet, rivedi la bozza AP2 nel portale e premi Firma mandato AP2 di acquisto.",
+    }
+
+
 def _save_demo_wallet_card() -> None:
     """Save a test card; keep CVV only as session memory for its next payment."""
     pan = "".join(character for character in str(st.session_state.get("wallet_input_pan", "")) if character.isdigit())
@@ -197,8 +278,8 @@ def _save_demo_wallet_card() -> None:
     })
     st.session_state.wallet_input_pan = ""
     st.session_state.wallet_input_cvv = ""
-    st.session_state.wallet_input_expiry_month = f"{date.today().month:02d}"
-    st.session_state.wallet_input_expiry_year = date.today().year
+    st.session_state.wallet_input_expiry_month = "12"
+    st.session_state.wallet_input_expiry_year = date.today().year + 3
 
 
 def _queue_wallet_payment() -> None:
@@ -210,6 +291,103 @@ def _queue_wallet_payment() -> None:
     st.session_state.wallet_payment_cvv = ""
     st.session_state.wallet_cvv_card_id = None
     st.session_state.demo_wallet_message = ""
+
+
+def _simulate_nexi_payment(
+    authorization: dict,
+    wallet_card: dict,
+    processor_scenario: str,
+    acquirer_scenario: str,
+) -> dict:
+    """Record a clearly synthetic UCP/AP2/Nexi conversation without network calls."""
+    simulation_id = f"TEST-{uuid.uuid4().hex[:12].upper()}"
+    endpoint = f"{NPG_SVS_BASES[authorization['environment']]}/order/init"
+    amount = int(authorization["amount"])
+    currency = authorization.get("currency", "EUR")
+    instrument_id = authorization.get("payment_instrument_id", wallet_card.get("id", "demo-card"))
+
+    add_protocol_event("UCP · test", "Checkout pronto per pagamento", {
+        "mode": "staging — test locale; nessuna nuova richiesta Nexi",
+        "checkout_id": authorization.get("checkout_id"),
+        "order_id": authorization.get("order_id"),
+        "checkout_status": "ready_for_complete",
+        "total_minor_units": amount,
+        "currency": currency,
+        "note": "Checkout UCP locale già firmato dal merchant e legato al mandato AP2 della sessione.",
+    })
+    add_protocol_event("AP2 · test", "PaymentMandate già verificato dal server MCP", {
+        "mode": "Riepilogo dell'autorizzazione precedente; nessuna nuova richiesta MCP",
+        "authorization_id": authorization.get("authorization_id"),
+        "authorization_status": "authorized al termine della verifica AP2",
+        "payment_instrument_id": instrument_id,
+        "amount_minor_units": amount,
+        "currency": currency,
+        "gateway_payment_started": False,
+    })
+    add_protocol_event("Nexi S2S · test", "Client/server → Nexi · POST /order/init", {
+        "mode": "staging — test locale; il server MCP non contatta Nexi",
+        "from": "Merchant Aero Demo → server MCP mcp_npg → gateway test locale",
+        "to": "Nexi NPG (destinazione rappresentata, non contattata)",
+        "endpoint_as_configured": endpoint,
+        "headers": {"X-Api-Key": "[omessa]", "Correlation-Id": simulation_id},
+        "request_body": {
+            "card": {"pan": f"[redacted] •••• {wallet_card['last4']}", "expiryDate": "[redacted]", "cvv": "[redacted]"},
+            "order": {"orderId": authorization.get("order_id"), "amount": str(amount), "currency": currency},
+            "paymentSession": {"action": "PAY", "amount": str(amount), "capture": "IMPLICIT"},
+        },
+        "routing_labels": {
+            "processor": processor_scenario,
+            "acquirer": acquirer_scenario,
+            "sent_to_gateway": False,
+        },
+    })
+    add_protocol_event("Nexi S2S · test", "Risposta init di test", {
+        "mode": "staging — test locale",
+        "http_status": 200,
+        "operation_id": simulation_id,
+        "operationResult": "THREEDS_IN_PROGRESS",
+        "threeDSAuthUrl": "[ACS di test; nessuna navigazione avviata]",
+        "note": "Esito generato localmente; non proviene dal gateway Nexi staging.",
+    })
+    add_protocol_event("3DS · test", "ACS issuer di test → merchant", {
+        "mode": "staging — test locale",
+        "cardholder_authentication": "SUCCESS (test locale)",
+        "issuer": "non contattato",
+        "note": "Nessun redirect browser e nessuna autenticazione 3DS reale.",
+    })
+    add_protocol_event("Nexi S2S · test", "Server MCP → Nexi · POST /operation/{id}/pay", {
+        "mode": "staging — test locale; nessuna richiesta HTTP inviata",
+        "operation_id": simulation_id,
+        "request_body": None,
+        "Idempotency-Key": f"test-{simulation_id.lower()}",
+    })
+    add_protocol_event("Nexi S2S · test", "Risposta pagamento di test", {
+        "mode": "staging — test locale",
+        "http_status": 200,
+        "operation_id": simulation_id,
+        "operationResult": "EXECUTED",
+        "amount_minor_units": amount,
+        "currency": currency,
+        "issuer_or_scheme": "non contattati; nessun esito reale",
+    })
+    add_protocol_event("AP2 · test", "Payment Receipt rappresentativa", {
+        "mode": "staging — test locale; non è una ricevuta AP2 firmata",
+        "status": "Success (test locale)",
+        "psp_confirmation_id": simulation_id,
+        "signed_jwt": False,
+        "issuer": "nessun processore reale ha emesso la ricevuta",
+    })
+    return {
+        "mode": "test",
+        "status": "Success",
+        "gateway_status": "TEST_EXECUTED",
+        "operation_id": simulation_id,
+        "payment_receipt": {
+            "status": "Success (test locale)",
+            "psp_confirmation_id": simulation_id,
+            "signed": False,
+        },
+    }
 
 
 def _exception_summary(exc: Exception, *secrets: str) -> str:
@@ -258,7 +436,7 @@ def _call(credentials: ClientCredentials, tool: str, args: dict) -> dict:
 @st.cache_data(ttl=15, show_spinner=False)
 def ollama_models(base_url: str) -> tuple[list[str], str]:
     try:
-        return local_ollama_models(base_url), ""
+        return ollama_available_models(base_url), ""
     except Exception as exc:
         return [], str(exc)
 
@@ -355,9 +533,9 @@ with st.expander("Ruoli, confini e percorso del pagamento", expanded=True):
         """
         | Componente | Ruolo preciso in questa demo |
         |---|---|
-        | **Utente / titolare** | Scrive nella chat, decide se firmare il mandato AP2, inserisce la carta di test e completa l'eventuale verifica 3-D Secure. |
-        | **Agente e-commerce** | Interpreta la richiesta tramite il provider LLM scelto. Può invocare solo `search_flights`, uno strumento di sola lettura. Non compra e non vede la carta. |
-        | **Provider LLM** | Ollama può girare sul computer indicato. OpenAI e Google Gemini elaborano via API remota: ricevono prompt, cronologia, schema del tool e risultato UCP; mai credenziali di pagamento. Anthropic è un provider dello stesso livello, ma non è configurato in questa demo. |
+        | **Utente / titolare** | Scrive una richiesta esplicita con la soglia d'acquisto; configura il wallet demo e completa l'eventuale verifica 3-D Secure prima del pagamento. |
+        | **Agente e-commerce** | Interpreta la richiesta con il provider LLM e consulta il catalogo UCP. Su richiesta esplicita con soglia, inoltra al wallet locale la firma dei mandate AP2; non ha accesso alle chiavi, non crea ordini e non avvia pagamenti. |
+        | **Provider LLM** | Il daemon Ollama gira sul computer indicato. I modelli locali elaborano lì; i modelli Ollama `:cloud` / `-cloud` elaborano sui server Ollama e ricevono prompt, cronologia e risultati UCP. Anche OpenAI e Gemini sono remoti. Credenziali e dati carta non sono inviati ai provider LLM. Anthropic non è configurato in questa demo. |
         | **Merchant: Aero Demo** | È il venditore. Espone catalogo e checkout UCP, determina prezzo/ordine, raccoglie il consenso e orchestra il client MCP. L'inventario voli è simulato. |
         | **Client MCP del merchant** | Traduce le azioni esplicite del portale in chiamate MCP e trasporta le credenziali gateway per il solo flusso S2S. |
         | **Server MCP: mcp_npg** | Verifica token MCP, challenge e vincoli AP2, blocca i replay e chiama l'API Nexi. Non è merchant, circuito o banca. |
@@ -370,7 +548,7 @@ with st.expander("Ruoli, confini e percorso del pagamento", expanded=True):
         """
     )
     st.caption(
-        "Percorso chat: utente → chat merchant → provider LLM → tool read-only → merchant UCP. "
+        "Percorso chat: utente → chat merchant → provider LLM → ricerca UCP o bozza mandato AP2 → portale merchant. "
         "Percorso acquisto: consenso → mandate AP2 → client/server MCP → Nexi NPG → processor/acquirer configurato → circuito → issuer; l'esito torna verso merchant e utente. "
         "Processor e acquirer possono appartenere allo stesso gruppo oppure essere soggetti distinti. La tratta interna gateway/processor/acquirer/circuito/issuer è spiegata ma non intercettata."
     )
@@ -378,6 +556,7 @@ with st.expander("Ruoli, confini e percorso del pagamento", expanded=True):
 for key, default in (
     ("mandate", None),
     ("authorization", None),
+    ("ap2_mandate_draft", None),
     ("payment_init", None),
     ("payment_result", None),
     ("ucp_completion", None),
@@ -387,6 +566,18 @@ for key, default in (
 ):
     if key not in st.session_state:
         st.session_state[key] = default
+
+# Convenient, non-production values for the local demo. The CVV remains only
+# in Streamlit session memory and _save_demo_wallet_card moves/clears it using
+# the same one-payment lifecycle as a manually entered value.
+if not st.session_state.get("wallet_defaults_initialized"):
+    if not st.session_state.get("demo_wallet_instruments") and not st.session_state.get("mandate"):
+        st.session_state.wallet_input_pan = "4111 1111 1111 1111"
+        st.session_state.wallet_input_expiry_month = "12"
+        st.session_state.wallet_input_expiry_year = date.today().year + 3
+    if not st.session_state.get("payment_init") and not st.session_state.get("payment_result"):
+        st.session_state.wallet_input_cvv = "123"
+    st.session_state.wallet_defaults_initialized = True
 
 try:
     first_load = not st.session_state.get("ucp_bootstrap_logged", False)
@@ -400,6 +591,8 @@ except Exception as exc:
 st.markdown("### Roma → Londra")
 st.write(f"**Volo {flight['id']}** · {flight['departure']} · 1 passeggero")
 price_eur = flight["price"] / 100
+if "open_mandate_threshold_eur" not in st.session_state:
+    st.session_state.open_mandate_threshold_eur = min(199.0, max(10.0, price_eur - 1))
 st.metric("Prezzo attuale", f"€ {price_eur:,.2f}")
 st.caption(f"Profilo UCP rilevato · versione {profile_data['ucp']['version']} · Checkout REST {UCP_URL}/ucp/v1")
 
@@ -447,7 +640,6 @@ with st.container(border=True):
         st.selectbox(
             "Mese (MM)",
             options=month_options,
-            index=today.month - 1,
             format_func=lambda month: f"{italian_months[int(month) - 1]} ({month})",
             key="wallet_input_expiry_month",
             disabled=wallet_locked,
@@ -498,11 +690,11 @@ with chat_col:
         st.rerun()
     provider_label = st.selectbox(
         "Provider del modello",
-        ["Ollama locale", "OpenAI API", "Google Gemini API"],
+        ["Ollama locale o cloud", "OpenAI API", "Google Gemini API"],
         key="flight_llm_provider",
     )
     provider = {
-        "Ollama locale": "ollama",
+        "Ollama locale o cloud": "ollama",
         "OpenAI API": "openai",
         "Google Gemini API": "gemini",
     }[provider_label]
@@ -513,22 +705,32 @@ with chat_col:
         model_col, refresh_col = st.columns([4, 1])
         models, ollama_error = ollama_models(ollama_url.strip())
         with refresh_col:
-            if st.button("↻", key="refresh_flight_models", help="Aggiorna i modelli installati in Ollama"):
+            if st.button("↻", key="refresh_flight_models", help="Aggiorna i modelli disponibili nell'istanza Ollama"):
                 ollama_models.clear()
                 st.rerun()
         with model_col:
             model = st.selectbox(
-                "Modello locale",
+                "Modello Ollama",
                 models,
                 index=0 if models else None,
                 disabled=not models,
                 key="flight_ollama_model",
-                placeholder="Avvia Ollama e installa un modello",
+                format_func=lambda name: (
+                    f"{name} · cloud Ollama"
+                    if name.endswith((":cloud", "-cloud"))
+                    else f"{name} · locale"
+                ),
+                placeholder="Avvia Ollama e aggiorna l'elenco",
+            )
+        if model and model.endswith((":cloud", "-cloud")):
+            st.warning(
+                "Modello Ollama Cloud: l'inferenza e i messaggi della chat/catalogo sono elaborati da Ollama online. "
+                "Accedi con `ollama signin`. Nessun dato carta o credenziale Nexi viene passato al modello."
             )
         if ollama_error:
             st.caption(f"Ollama non raggiungibile: {ollama_error}")
         elif not models:
-            st.caption("Nessun modello locale disponibile. Installa un modello con `ollama pull` e aggiorna l'elenco.")
+            st.caption("Nessun modello restituito dall'istanza Ollama. Verifica endpoint e accesso, poi aggiorna l'elenco.")
     elif provider == "openai":
         model = st.text_input("Modello OpenAI", value="gpt-4.1-mini", key="flight_openai_model")
         api_key = st.text_input(
@@ -547,7 +749,7 @@ with chat_col:
             key="gemini_api_key",
         )
         st.warning("Provider remoto: il prompt, la cronologia chat, il tool `search_flights` e i risultati UCP vengono inviati a Google Gemini. Chiave tenuta solo in memoria UI; nessun dato carta o chiave Nexi viene incluso.")
-    st.caption("L'agente cerca nel catalogo UCP con un solo tool read-only. AP2 e pagamenti richiedono azioni esplicite separate nel portale.")
+    st.caption("L'agente cerca nel catalogo UCP. Su richiesta esplicita con soglia, il wallet locale firma il mandato AP2 se è configurato; altrimenti prepara una bozza da firmare nel portale. Il pagamento Nexi resta un passaggio separato.")
     for message in st.session_state.ecom_chat:
         if message.get("role") not in {"user", "assistant"}:
             continue
@@ -570,6 +772,9 @@ with chat_col:
                     api_key=api_key,
                     ucp_url=UCP_URL,
                     trace=add_protocol_event,
+                    prepare_ap2_mandate=lambda arguments: _prepare_ap2_mandate_draft(
+                        arguments, flight, price_eur, chat_prompt
+                    ),
                 )
             st.session_state.ecom_chat = history
         except Exception as exc:
@@ -598,24 +803,58 @@ with detail_col:
 
 with st.container(border=True):
     st.subheader("1. Imposta l'avviso e firma il mandato")
+    signed_notice = st.session_state.pop("ap2_mandate_success_notice", None)
+    if signed_notice:
+        st.success(signed_notice)
+    ap2_draft = st.session_state.get("ap2_mandate_draft")
+    sign_requested_by_chat = bool(st.session_state.get("ap2_mandate_request_pending"))
+    if ap2_draft:
+        if sign_requested_by_chat:
+            st.info(
+                f"Richiesta ricevuta in chat: il wallet locale sta firmando il mandato AP2 per "
+                f"{ap2_draft['flight_title']} fino a € {ap2_draft['max_price_eur']:,.2f}. "
+                "Nessun ordine o pagamento Nexi viene avviato."
+            )
+        else:
+            st.info(
+                f"Bozza AP2 preparata dalla chat per {ap2_draft['flight_title']}: "
+                f"massimo € {ap2_draft['max_price_eur']:,.2f}. Controlla i vincoli qui sotto; "
+                "la bozza non è ancora firmata né autorizza un pagamento."
+            )
+        if not _selected_demo_wallet_card():
+            st.warning("Configura prima la carta nel wallet di test; poi potrai confermare e firmare il mandato.")
+    active_mandate = bool(st.session_state.get("mandate"))
     threshold_eur = st.number_input(
         "Acquista automaticamente se il prezzo scende sotto o raggiunge (EUR)",
         min_value=10.0,
         max_value=2500.0,
-        value=min(199.0, max(10.0, price_eur - 1)),
         step=5.0,
         format="%.2f",
+        key="open_mandate_threshold_eur",
+        disabled=active_mandate or sign_requested_by_chat,
     )
-    consent = st.checkbox(
-        f"Autorizzo l'agente a comprare questo volo fino a € {threshold_eur:,.2f}; il titolare completerà la verifica 3DS Nexi.",
-        key="open_mandate_consent",
-    )
+    if sign_requested_by_chat:
+        consent = False
+        st.caption("Firma richiesta dall'utente nella chat; il wallet resta locale e Nexi non viene contattata.")
+    else:
+        consent = st.checkbox(
+            (
+                f"Ho verificato la bozza AP2 e confermo il mandato fino a € {threshold_eur:,.2f}; "
+                "il titolare completerà la verifica 3DS Nexi."
+                if ap2_draft else
+                f"Autorizzo l'agente a comprare questo volo fino a € {threshold_eur:,.2f}; il titolare completerà la verifica 3DS Nexi."
+            ),
+            key="open_mandate_consent",
+            disabled=active_mandate,
+        )
     st.caption("Il mandato AP2 open resta valido 30 giorni nel wallet locale del demo. Ogni ordine ha una challenge monouso e un importo bloccato dal checkout UCP.")
-    if st.button(
+    manual_sign_clicked = st.button(
         "Firma mandato AP2 di acquisto",
         type="primary",
-        disabled=not consent or not _selected_demo_wallet_card(),
-    ):
+        disabled=active_mandate or not consent or not _selected_demo_wallet_card(),
+    )
+    if manual_sign_clicked or sign_requested_by_chat:
+        st.session_state.ap2_mandate_request_pending = False
         try:
             buyer = JWK.from_pem(Path(os.environ["FLIGHT_AP2_BUYER_PRIVATE_KEY"]).read_bytes())
             agent = JWK.from_pem(Path(os.environ["FLIGHT_AP2_AGENT_PRIVATE_KEY"]).read_bytes())
@@ -675,9 +914,9 @@ with st.container(border=True):
                 "payment_instrument_id": _selected_demo_wallet_card()["id"],
             }
             add_protocol_event("AP2", "Utente → wallet demo · firma Open Mandates", {
-                "from": "Utente · trusted surface Aero Demo",
+                "from": "Richiesta esplicita in chat → wallet locale" if sign_requested_by_chat else "Utente · trusted surface Aero Demo",
                 "to": "Wallet AP2 locale della demo",
-                "operation": "firma locale dopo consenso esplicito",
+                "operation": "firma locale dopo richiesta esplicita in chat" if sign_requested_by_chat else "firma locale dopo consenso esplicito",
                 "checkout_constraints": {
                     "merchant": merchant.name,
                     "flight_id": flight["id"],
@@ -693,11 +932,17 @@ with st.container(border=True):
                 "result": "Open Checkout Mandate e Open Payment Mandate firmate; non è ancora stata eseguita alcuna richiesta a Nexi.",
             })
             st.session_state.authorization = None
+            st.session_state.ap2_mandate_draft = None
             st.session_state.payment_init = None
             st.session_state.payment_result = None
             st.session_state.ucp_completion = None
             st.session_state.payment_outcome_logged = False
-            st.success("Mandato firmato. Il server verificherà firma e limite sul checkout.")
+            st.session_state.ap2_mandate_success_notice = (
+                "Mandato AP2 generato e firmato su tua richiesta in chat. Nessun pagamento Nexi è stato avviato."
+                if sign_requested_by_chat else
+                "Mandato firmato. Il server verificherà firma e limite sul checkout."
+            )
+            st.rerun()
         except Exception as exc:
             st.error(f"Impossibile firmare il mandato AP2: {exc}")
 
@@ -935,6 +1180,24 @@ if st.session_state.authorization:
             ),
             on_click=_queue_wallet_payment,
         )
+        if st.button(
+            "Chiama AP2 Nexi Payments Gateway",
+            key="simulate_nexi_payment",
+            disabled=not wallet_card,
+            help="Aggiunge messaggi UCP, AP2, Nexi e 3DS di test alla traccia. Non invia carta, mandato o richieste a Nexi.",
+        ):
+            with st.spinner("Attesa della risposta di test del gateway…"):
+                time.sleep(3)
+                simulated = _simulate_nexi_payment(
+                    auth,
+                    wallet_card,
+                    processor_scenario,
+                    acquirer_scenario,
+                )
+            st.session_state.payment_result = simulated
+            st.session_state.payment_outcome_logged = False
+            st.session_state.ucp_completion = None
+            st.rerun()
         if st.session_state.pop("wallet_payment_requested", False):
             try:
                 pan = wallet_card["pan"]
@@ -1073,16 +1336,21 @@ if st.session_state.payment_result:
     result = st.session_state.payment_result
     if result.get("status") == "Success":
         if not st.session_state.payment_outcome_logged:
-            add_protocol_event("Nexi S2S", "Merchant → utente · esito ordine", {
+            simulated = result.get("mode") == "test"
+            add_protocol_event("Nexi S2S" if not simulated else "Nexi S2S · test", "Merchant → utente · esito ordine", {
                 "from": "Merchant Aero Demo",
                 "to": "Utente / titolare",
                 "status": "success",
                 "amount_minor_units": st.session_state.authorization["amount"],
                 "currency": "EUR",
-                "source_of_payment_result": "risposta finale Nexi NPG tramite mcp_npg; non la conferma UI del ritorno 3DS",
+                "mode": "staging — test locale; nessuna richiesta Nexi e nessun addebito" if simulated else "REAL",
+                "source_of_payment_result": "motore test locale; nessun esito gateway reale" if simulated else "risposta finale Nexi NPG tramite mcp_npg; non la conferma UI del ritorno 3DS",
             })
             st.session_state.payment_outcome_logged = True
-        st.success(f"Pagamento Nexi completato · {result.get('gateway_status', 'Success')}")
+        if result.get("mode") == "test":
+            st.success("Test locale completato · nessuna richiesta Nexi e nessun addebito")
+        else:
+            st.success(f"Pagamento Nexi completato · {result.get('gateway_status', 'Success')}")
         if st.session_state.ucp_completion is None:
             try:
                 checkout_id = st.session_state.authorization["checkout_id"]
@@ -1099,8 +1367,13 @@ if st.session_state.payment_result:
             st.warning(f"Pagamento riuscito; ordine UCP da riconciliare: {st.session_state.ucp_completion['reconciliation_error']}")
         else:
             st.json(st.session_state.ucp_completion)
-        with st.expander("AP2 Payment Receipt firmata"):
-            st.code(result.get("payment_receipt_jwt", ""), language="text")
+        if result.get("mode") == "test":
+            with st.expander("Ricevuta AP2 rappresentativa · non firmata"):
+                st.json(result.get("payment_receipt", {}))
+                st.caption("Artefatto dimostrativo non firmato; non è una Payment Receipt AP2 valida e non prova un pagamento reale.")
+        else:
+            with st.expander("AP2 Payment Receipt firmata"):
+                st.code(result.get("payment_receipt_jwt", ""), language="text")
     else:
         if not st.session_state.payment_outcome_logged:
             add_protocol_event("Nexi S2S", "Merchant → utente · esito ordine", {

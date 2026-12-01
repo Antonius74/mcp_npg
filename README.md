@@ -241,11 +241,11 @@ Nella sezione **Wallet di test** puoi aggiungere più carte di test. La scadenza
 
 ### Provider del modello nella chat
 
-La chat usa **Ollama locale** come scelta iniziale e rileva i modelli locali installati sull'istanza configurata. I modelli Ollama `:cloud` sono esclusi. Se non appare un modello, installane uno con `ollama pull <modello>` e aggiorna l'elenco.
+La chat usa **Ollama locale o cloud** come scelta iniziale e rileva i modelli esposti dall'istanza configurata. I modelli `:cloud` / `-cloud` sono elaborati sui server Ollama e richiedono `ollama signin`; l'interfaccia li indica e avvisa che prompt e risultati UCP sono inviati a Ollama Cloud. Se non appare un modello, verifica l'endpoint e aggiorna l'elenco.
 
 Dal selettore puoi configurare anche **OpenAI API** o **Google Gemini API**, indicando modello e chiave nell'interfaccia. La chiave viene usata solo dalla UI per la richiesta al provider selezionato, non inserita nel prompt e non registrata nel pannello. Con OpenAI o Gemini, prompt, cronologia chat, definizione del tool e risultato UCP vengono trasmessi al provider cloud scelto. Carta, CVV, chiave Nexi, token MCP e mandate firmate non vengono inviati a nessun provider LLM. Anthropic è rappresentato nella mappa dei ruoli come provider LLM equivalente, ma il selettore della demo al momento non lo integra.
 
-La chat espone al modello un solo tool read-only `search_flights`, che interroga il catalogo UCP merchant. L'agente non può creare checkout, firmare mandate, autorizzare o pagare. Le azioni di acquisto restano esplicite e separate.
+La chat espone `search_flights` per la ricerca read-only nel catalogo UCP e `prepare_ap2_purchase_mandate` per una richiesta di acquisto esplicita con soglia. Se il wallet locale è configurato, il client chiede al wallet demo di firmare i mandate AP2 con la chiave locale; senza wallet viene mostrata una bozza da firmare nel portale. Il tool LLM non riceve le chiavi, non crea checkout/ordini e non avvia pagamenti Nexi. Un'autorizzazione S2S resta un'azione separata nel portale.
 
 ### Ruoli e percorso dei messaggi
 
@@ -277,7 +277,7 @@ AP2 definisce i ruoli, i mandati firmati e le verifiche di autorizzazione. Non a
 |---|---|---|
 | **Utente / titolare** | Decide l'acquisto e autorizza il mandato. È la persona a cui appartiene la carta o il conto. | Nella demo conferma il mandato e inserisce una carta sintetica/test. |
 | **Trusted Surface** | Interfaccia fidata che mostra checkout, importo e limiti e raccoglie il consenso. La firma deve essere attribuibile al titolare. | Simulata dal portale Streamlit e da chiavi temporanee; non è un wallet o un'autenticazione forte di produzione. |
-| **Shopping Agent** | Cerca prodotti, prepara checkout e mandate, presenta le prove ai verificatori. | La chat può solo cercare voli; le azioni di acquisto sono pulsanti espliciti del merchant. |
+| **Shopping Agent** | Cerca prodotti, prepara checkout e mandate, presenta le prove ai verificatori. | La chat cerca voli e, su richiesta esplicita con soglia, inoltra al wallet demo la firma locale dei mandate AP2. Checkout e pagamento restano separati. |
 | **Provider del modello** | Genera testo e richieste di tool; non autentica la carta, non firma il consenso e non instrada pagamenti. | Ollama locale oppure OpenAI/Gemini configurati; dati carta e chiavi non entrano nei prompt. |
 | **Merchant / venditore** | Fornisce e completa il checkout, firma il checkout, verifica il Checkout Mandate e conserva ordine e prove. È il soggetto con il contratto commerciale per la vendita. | Aero Demo gestisce UCP, prezzo e ordine simulati. In produzione occorrono merchant of record, catalogo, fulfillment, policy di annullo/rimborso e backend reali. |
 | **Credential Provider (CP) / wallet** | Origine della credenziale di pagamento. Verifica che il Payment Mandate autorizzi quell'uso e restituisce una credenziale adeguatamente limitata. Può essere una banca, un wallet o un provider terzo. | Non esiste un CP reale. Il wallet della demo è una struttura locale in memoria per la sessione; conserva PAN/scadenza MMYY e trattiene temporaneamente il CVV per il prossimo pagamento, senza persisterlo o tokenizzare. |
@@ -384,8 +384,8 @@ Questi punti non vanno riempiti con supposizioni: registrarli come decisioni del
 
 ### Esecuzione del flusso
 
-1. Scrivi una tratta nella chat. Il provider scelto restituisce testo o la funzione `search_flights`; il client interroga UCP e passa il risultato al modello, poi presenta la risposta all'utente.
-2. Imposta la soglia e conferma la firma locale delle Open Checkout/Payment Mandate AP2. Nessuna richiesta Nexi è ancora partita.
+1. Scrivi una tratta nella chat per cercare voli oppure chiedi esplicitamente di acquistare il volo mostrato entro una soglia, ad esempio “compra quando il prezzo scende sotto 200 euro”.
+2. Per la richiesta d'acquisto, il modello invoca `prepare_ap2_purchase_mandate`; con il wallet configurato, la trusted surface demo firma localmente Open Checkout/Payment Mandate AP2 e mostra il mandato. Se manca il wallet, configura la carta e firma la bozza nel portale. Nessuna richiesta Nexi è ancora partita.
 3. Premi **Simula calo del prezzo sotto soglia**. Il feed di disponibilità è simulato e aggiorna il merchant UCP.
 4. Premi **Crea UCP checkout e autorizza con AP2**: Aero Demo crea il checkout UCP, firma il Checkout JWT, `mcp_npg` produce challenge e verifica le mandate delegate.
 5. Seleziona **Staging Nexi** (o Sandbox solo se la chiave appartiene a quell'ambiente), inserisci la carta di test e inizializza S2S. La timeline mostra il payload Nexi `order/init` con campi carta oscurati, l'eventuale URL/parametri 3DS e il ritorno del gateway.
